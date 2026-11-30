@@ -491,46 +491,6 @@ export default function HomePage() {
             )}
           </motion.div>
         </div>
-
-        {/* ── Text Content (Below Slider) ─────────────────────── */}
-        <div className="relative bg-gradient-to-b from-white to-slate-50/80">
-          {/* Subtle ambient glow */}
-          <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-gold/10 blur-[130px] rounded-full pointer-events-none" />
-
-          <div className="max-w-8xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-16 relative z-[5]">
-            <div className="max-w-3xl">
-              <motion.div
-                initial={{ opacity: 0, x: -20 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.5 }}
-                className="flex items-center gap-2 sm:gap-3 mb-5"
-              >
-                <span className="text-gold-600 bg-gold/10 border border-gold/30 px-3.5 py-1 rounded-full text-xs font-bold uppercase tracking-wider">
-                  YKB GIDA — 20:45 PASTACILIK
-                </span>
-              </motion.div>
-
-              <motion.h1
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.6, delay: 0.15 }}
-                className="font-heading text-3xl sm:text-4xl lg:text-5xl font-extrabold text-slate-900 leading-tight"
-              >
-                Günün her anına uygun <span className="gold-text">doyurucu bir lezzet</span>
-              </motion.h1>
-
-              <motion.p
-                initial={{ opacity: 0, y: 15 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.5, delay: 0.25 }}
-                className="text-slate-600 text-base sm:text-lg leading-relaxed mt-5 max-w-2xl"
-              >
-                Profesyonel pastacılık ve fırıncılık işletmeleri için özel olarak seçilmiş 
-                premium hammadde ve yarı mamul ürünler. Güvenilir B2B tedarik zinciri.
-              </motion.p>
-            </div>
-          </div>
-        </div>
       </section>
 
       {/* ════════════════════════════════════════════════════════════

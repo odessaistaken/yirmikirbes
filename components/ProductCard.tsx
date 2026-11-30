@@ -11,7 +11,7 @@ import { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
-import { MessageCircle, Tag, Eye, ImageIcon, X, ZoomIn } from "lucide-react";
+import { MessageCircle, Eye, ImageIcon, X, ZoomIn } from "lucide-react";
 import { type Product } from "@/lib/types";
 import InquiryModal from "@/components/InquiryModal";
 
@@ -99,25 +99,12 @@ export default function ProductCard({ product, index = 0 }: ProductCardProps) {
         {/* Body */}
         <div className="p-2.5 sm:p-3.5 flex flex-col flex-1 justify-between bg-white">
           <div>
-            {/* Category / Brand Badge */}
-            <div className="flex items-center gap-1 mb-1">
-              <Tag size={10} className="text-gold shrink-0" />
-              <span className="text-[10px] text-gold-600 font-bold uppercase tracking-wider truncate">
-                {product.codeGroup || product.categoryName}
-              </span>
-            </div>
-
             {/* Name */}
             <Link href={`/urun/${product.id}`}>
-              <h3 className="font-heading font-semibold text-slate-800 text-xs sm:text-sm leading-snug line-clamp-2 hover:text-gold transition-colors mb-1">
+              <h3 className="font-heading font-semibold text-slate-800 text-xs sm:text-sm leading-snug line-clamp-2 hover:text-gold transition-colors mb-1.5">
                 {product.name}
               </h3>
             </Link>
-
-            {/* Product code */}
-            <p className="text-slate-400 text-[10px] font-mono mb-1.5 tracking-wider">
-              {product.code}
-            </p>
 
             {/* Bilgilendirme Açıklaması */}
             {product.description && (
