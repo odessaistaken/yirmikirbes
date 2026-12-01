@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { motion, useInView } from "framer-motion";
+import { motion, useInView, AnimatePresence, type Variants } from "framer-motion";
 import {
   ArrowRight,
   ChevronRight,
@@ -326,6 +326,12 @@ export default function HomePage() {
 
   const hasSliders = sliders.length > 0;
 
+  const slideVariants: Variants = {
+    initial: { opacity: 0 },
+    animate: { opacity: 1, transition: { duration: 0.55, ease: "easeInOut" } },
+    exit: { opacity: 0, transition: { duration: 0.45, ease: "easeInOut" } },
+  };
+
   function handleTouchStart(e: React.TouchEvent) {
     touchStartX.current = e.touches[0]?.clientX ?? null;
   }
@@ -345,52 +351,55 @@ export default function HomePage() {
   return (
     <>
       {/* ════════════════════════════════════════════════════════════
-          HERO SECTION — Full-Width Responsive Slider
+          HERO SECTION — Fixed-Ratio Responsive Slider
       ════════════════════════════════════════════════════════════ */}
       <section className="relative bg-white text-slate-900 overflow-hidden border-b border-slate-200">
         {/* ── Full-Width Slider (Top) ─────────────────────────── */}
         <div
-          className="relative w-full bg-white"
+          className="relative w-full aspect-[21/8] sm:aspect-[21/9] lg:aspect-auto lg:h-[80vh] bg-slate-100 overflow-hidden"
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
         >
           {/* Image Slider */}
           {!dataLoaded ? (
-            <div className="w-full aspect-[16/6] sm:aspect-[21/8] max-h-[75vh] skeleton rounded-none" />
+            <div className="absolute inset-0 skeleton rounded-none" />
           ) : hasSliders ? (
-            <div className="relative w-full overflow-hidden bg-white">
-              <motion.div
-                key={`slide-${sliders[currentSlide].id || currentSlide}`}
-                initial={{ opacity: 0.25 }}
-                animate={{ opacity: 1 }}
-                transition={{ duration: 0.45, ease: "easeOut" }}
-                className="relative w-full"
-              >
-                {(() => {
-                  const slide = sliders[currentSlide];
-                  const href = slide.targetUrl?.trim() || "";
-                  const isExternal = href.startsWith("http://") || href.startsWith("https://");
-                  const imgEl = (
-                    <img
-                      src={toHighResUrl(slide.imageUrl)}
-                      alt={slide.imageAlt || slide.name}
-                      decoding="async"
-                      fetchPriority="high"
-                      className="w-full h-auto max-h-[82vh] object-contain block mx-auto hero-slider-image"
-                    />
-                  );
-                  if (!href) return imgEl;
-                  return isExternal ? (
-                    <a href={href} target="_blank" rel="noreferrer" className="block w-full">
-                      {imgEl}
-                    </a>
-                  ) : (
-                    <Link href={href} className="block w-full">
-                      {imgEl}
-                    </Link>
-                  );
-                })()}
-              </motion.div>
+            <>
+              <AnimatePresence initial={false} mode="sync">
+                <motion.div
+                  key={`slide-${sliders[currentSlide].id || currentSlide}`}
+                  variants={slideVariants}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  className="absolute inset-0"
+                >
+                  {(() => {
+                    const slide = sliders[currentSlide];
+                    const href = slide.targetUrl?.trim() || "";
+                    const isExternal = href.startsWith("http://") || href.startsWith("https://");
+                    const imgEl = (
+                      <img
+                        src={toHighResUrl(slide.imageUrl)}
+                        alt={slide.imageAlt || slide.name}
+                        decoding="async"
+                        fetchPriority="high"
+                        className="w-full h-full object-cover object-center hero-slider-image"
+                      />
+                    );
+                    if (!href) return imgEl;
+                    return isExternal ? (
+                      <a href={href} target="_blank" rel="noreferrer" className="block w-full h-full">
+                        {imgEl}
+                      </a>
+                    ) : (
+                      <Link href={href} className="block w-full h-full">
+                        {imgEl}
+                      </Link>
+                    );
+                  })()}
+                </motion.div>
+              </AnimatePresence>
 
               {/* Preload next slide directly into browser cache */}
               {sliders.length > 1 && (
@@ -414,7 +423,7 @@ export default function HomePage() {
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.35 }}
-                    className="hidden sm:block absolute bottom-4 left-6 z-10 max-w-lg pointer-events-none bg-slate-900/70 backdrop-blur-md px-4 py-2.5 rounded-xl border border-white/15 shadow-lg"
+                    className="hidden sm:block absolute bottom-5 left-6 z-10 max-w-lg pointer-events-none bg-slate-900/70 backdrop-blur-md px-4 py-2.5 rounded-xl border border-white/15 shadow-lg"
                   >
                     <h3 className="font-heading font-bold !text-white text-sm md:text-base lg:text-lg leading-snug" style={{ color: "#ffffff" }}>
                       {title}
@@ -433,14 +442,14 @@ export default function HomePage() {
                 <>
                   <button
                     onClick={prevSlide}
-                    className="absolute left-1.5 sm:left-4 top-1/2 -translate-y-1/2 z-20 w-7 h-7 sm:w-11 sm:h-11 rounded-full bg-white/85 backdrop-blur-md border border-slate-200 flex items-center justify-center text-slate-800 hover:bg-gold hover:text-white transition-all duration-200 shadow-md"
+                    className="absolute left-2 sm:left-4 top-1/2 -translate-y-1/2 z-20 w-7 h-7 sm:w-11 sm:h-11 rounded-full bg-white/85 backdrop-blur-md border border-slate-200 flex items-center justify-center text-slate-800 hover:bg-gold hover:text-white transition-all duration-200 shadow-md"
                     aria-label="Önceki görsel"
                   >
                     <ChevronLeft size={16} className="sm:w-5 sm:h-5" />
                   </button>
                   <button
                     onClick={nextSlide}
-                    className="absolute right-1.5 sm:right-4 top-1/2 -translate-y-1/2 z-20 w-7 h-7 sm:w-11 sm:h-11 rounded-full bg-white/85 backdrop-blur-md border border-slate-200 flex items-center justify-center text-slate-800 hover:bg-gold hover:text-white transition-all duration-200 shadow-md"
+                    className="absolute right-2 sm:right-4 top-1/2 -translate-y-1/2 z-20 w-7 h-7 sm:w-11 sm:h-11 rounded-full bg-white/85 backdrop-blur-md border border-slate-200 flex items-center justify-center text-slate-800 hover:bg-gold hover:text-white transition-all duration-200 shadow-md"
                     aria-label="Sonraki görsel"
                   >
                     <ChevronRight size={16} className="sm:w-5 sm:h-5" />
@@ -450,7 +459,7 @@ export default function HomePage() {
 
               {/* Dot Indicators */}
               {sliders.length > 1 && (
-                <div className="absolute top-2 right-2 sm:top-4 sm:right-5 z-20 flex items-center gap-1 sm:gap-1.5 bg-white/85 backdrop-blur-md px-2 py-1 sm:px-3 sm:py-1.5 rounded-full border border-slate-200 shadow-sm">
+                <div className="absolute top-2.5 right-2.5 sm:top-5 sm:right-5 z-20 flex items-center gap-1 sm:gap-1.5 bg-white/85 backdrop-blur-md px-2 py-1 sm:px-3 sm:py-1.5 rounded-full border border-slate-200 shadow-sm">
                   {sliders.map((_, i) => (
                     <button
                       key={i}
@@ -465,9 +474,9 @@ export default function HomePage() {
                   ))}
                 </div>
               )}
-            </div>
+            </>
           ) : (
-            <div className="relative w-full aspect-[16/9] sm:aspect-[21/9] max-h-[75vh] bg-slate-100">
+            <div className="absolute inset-0">
               <Image
                 src="https://images.unsplash.com/photo-1550617931-e17a7b70dce2?w=3840&q=100&auto=format&fit=crop"
                 alt="Premium pastacılık ürünleri"
