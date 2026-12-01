@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { motion, useInView, AnimatePresence, type Variants } from "framer-motion";
+import { motion, useInView } from "framer-motion";
 import {
   ArrowRight,
   ChevronRight,
@@ -180,9 +180,9 @@ export default function HomePage() {
   const [brands, setBrands] = useState<Brand[]>([]);
   const [featuredProducts, setFeaturedProducts] = useState<Product[]>([]);
   const [currentSlide, setCurrentSlide] = useState(0);
-  const [direction, setDirection] = useState(1);
   const [dataLoaded, setDataLoaded] = useState(false);
   const sliderTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const touchStartX = useRef<number | null>(null);
 
   /* Load all dynamic data */
   useEffect(() => {
@@ -299,7 +299,6 @@ export default function HomePage() {
     if (sliderTimer.current) clearInterval(sliderTimer.current);
     if (sliders.length <= 1) return;
     sliderTimer.current = setInterval(() => {
-      setDirection(1);
       setCurrentSlide((prev) => (prev + 1) % sliders.length);
     }, 5000);
   }, [sliders.length]);
@@ -313,183 +312,181 @@ export default function HomePage() {
 
   function goToSlide(index: number) {
     if (index === currentSlide) return;
-    setDirection(index > currentSlide ? 1 : -1);
     setCurrentSlide(index);
     startTimer();
   }
   function prevSlide() {
-    setDirection(-1);
     setCurrentSlide((prev) => (prev - 1 + sliders.length) % sliders.length);
     startTimer();
   }
   function nextSlide() {
-    setDirection(1);
     setCurrentSlide((prev) => (prev + 1) % sliders.length);
     startTimer();
   }
 
   const hasSliders = sliders.length > 0;
 
-  /* Donanım compositing katmanlarını zorlamayan kristal netliğinde soft crossfade */
-  const slideVariants: Variants = {
-    initial: {
-      opacity: 0,
-    },
-    animate: {
-      opacity: 1,
-      transition: {
-        duration: 0.6,
-        ease: "easeInOut",
-      },
-    },
-    exit: {
-      opacity: 0,
-      transition: {
-        duration: 0.5,
-        ease: "easeInOut",
-      },
-    },
-  };
+  function handleTouchStart(e: React.TouchEvent) {
+    touchStartX.current = e.touches[0]?.clientX ?? null;
+  }
+
+  function handleTouchEnd(e: React.TouchEvent) {
+    if (touchStartX.current === null || sliders.length <= 1) return;
+    const endX = e.changedTouches[0]?.clientX;
+    if (typeof endX !== "number") return;
+    const diff = touchStartX.current - endX;
+    if (Math.abs(diff) > 40) {
+      if (diff > 0) nextSlide();
+      else prevSlide();
+    }
+    touchStartX.current = null;
+  }
 
   return (
     <>
       {/* ════════════════════════════════════════════════════════════
-          HERO SECTION — Full-Width Stacked: Slider on Top, Text Below
+          HERO SECTION — Full-Width Responsive Slider
       ════════════════════════════════════════════════════════════ */}
       <section className="relative bg-white text-slate-900 overflow-hidden border-b border-slate-200">
         {/* ── Full-Width Slider (Top) ─────────────────────────── */}
-        <div className="relative w-full h-[50vh] sm:h-[65vh] lg:h-[80vh]">
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.6 }}
-            className="absolute inset-0 bg-slate-100"
-          >
-            {/* Image Slider */}
-            {!dataLoaded ? (
-                <div className="absolute inset-0 skeleton" />
-            ) : hasSliders ? (
-              <>
-                <AnimatePresence initial={false} custom={direction} mode="sync">
-                  <motion.div
-                    key={`slide-${currentSlide}`}
-                    variants={slideVariants}
-                    initial="initial"
-                    animate="animate"
-                    exit="exit"
-                    className="absolute inset-0"
-                  >
-                    <Image
-                      src={toHighResUrl(sliders[currentSlide].imageUrl)}
-                      alt={sliders[currentSlide].imageAlt || sliders[currentSlide].name}
-                      fill
-                      priority
-                      unoptimized
-                      className="object-cover object-center hero-slider-image"
+        <div
+          className="relative w-full bg-white"
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+        >
+          {/* Image Slider */}
+          {!dataLoaded ? (
+            <div className="w-full aspect-[16/6] sm:aspect-[21/8] max-h-[75vh] skeleton rounded-none" />
+          ) : hasSliders ? (
+            <div className="relative w-full overflow-hidden bg-white">
+              <motion.div
+                key={`slide-${sliders[currentSlide].id || currentSlide}`}
+                initial={{ opacity: 0.25 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.45, ease: "easeOut" }}
+                className="relative w-full"
+              >
+                {(() => {
+                  const slide = sliders[currentSlide];
+                  const href = slide.targetUrl?.trim() || "";
+                  const isExternal = href.startsWith("http://") || href.startsWith("https://");
+                  const imgEl = (
+                    <img
+                      src={toHighResUrl(slide.imageUrl)}
+                      alt={slide.imageAlt || slide.name}
+                      decoding="async"
+                      fetchPriority="high"
+                      className="w-full h-auto max-h-[82vh] object-contain block mx-auto hero-slider-image"
                     />
-                  </motion.div>
-                </AnimatePresence>
-                {/* Preload next slide at full 4K directly into browser cache */}
-                {sliders.length > 1 && (
-                  <div className="hidden" aria-hidden="true">
-                    <Image
-                      src={toHighResUrl(sliders[(currentSlide + 1) % sliders.length].imageUrl)}
-                      alt=""
-                      width={1}
-                      height={1}
-                      unoptimized
-                      priority
-                    />
-                  </div>
-                )}
+                  );
+                  if (!href) return imgEl;
+                  return isExternal ? (
+                    <a href={href} target="_blank" rel="noreferrer" className="block w-full">
+                      {imgEl}
+                    </a>
+                  ) : (
+                    <Link href={href} className="block w-full">
+                      {imgEl}
+                    </Link>
+                  );
+                })()}
+              </motion.div>
 
-                {/* Gradient Overlay — subtle for maximum image clarity, dark at bottom for caption legibility */}
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-900/25 to-black/10 pointer-events-none" />
+              {/* Preload next slide directly into browser cache */}
+              {sliders.length > 1 && (
+                <div className="hidden" aria-hidden="true">
+                  <img
+                    src={toHighResUrl(sliders[(currentSlide + 1) % sliders.length].imageUrl)}
+                    alt=""
+                  />
+                </div>
+              )}
 
-                {/* Slide Caption / Tag */}
-                <AnimatePresence mode="wait">
+              {/* Subtle Desktop Caption Badge (hidden on mobile and ignored for placeholder titles like ".") */}
+              {(() => {
+                const title = (sliders[currentSlide].name || "").trim();
+                const desc = (sliders[currentSlide].description || "").trim();
+                const hasTitle = title.length > 1 && !/^[.\-_*]+$/.test(title);
+                if (!hasTitle) return null;
+                return (
                   <motion.div
                     key={`caption-${currentSlide}`}
-                    initial={{ opacity: 0, y: 12 }}
+                    initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -8 }}
-                    transition={{ duration: 0.4, delay: 0.1 }}
-                    className="absolute bottom-4 left-4 right-4 sm:bottom-8 sm:left-10 sm:right-10 z-10"
+                    transition={{ duration: 0.35 }}
+                    className="hidden sm:block absolute bottom-4 left-6 z-10 max-w-lg pointer-events-none bg-slate-900/70 backdrop-blur-md px-4 py-2.5 rounded-xl border border-white/15 shadow-lg"
                   >
-                    <span className="inline-block bg-gold text-white text-2xs font-bold px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-md uppercase tracking-wider mb-1.5 sm:mb-2">
-                      Öne Çıkan Ürün
-                    </span>
-                    <h3 className="font-heading font-bold !text-white text-lg sm:text-2xl lg:text-3xl drop-shadow-lg" style={{ textShadow: '0 2px 8px rgba(0,0,0,0.7)', color: '#ffffff' }}>
-                      {sliders[currentSlide].name}
+                    <h3 className="font-heading font-bold !text-white text-sm md:text-base lg:text-lg leading-snug" style={{ color: "#ffffff" }}>
+                      {title}
                     </h3>
-                    {sliders[currentSlide].description && (
-                      <p className="text-slate-100 text-xs sm:text-base line-clamp-2 mt-1 sm:mt-1.5 max-w-2xl drop-shadow-lg" style={{ textShadow: '0 1px 6px rgba(0,0,0,0.6)' }}>
-                        {sliders[currentSlide].description}
+                    {desc && (
+                      <p className="text-slate-100 text-xs line-clamp-1 mt-0.5">
+                        {desc}
                       </p>
                     )}
                   </motion.div>
-                </AnimatePresence>
+                );
+              })()}
 
-                {/* Navigation Buttons */}
-                {sliders.length > 1 && (
-                  <>
-                    <button
-                      onClick={prevSlide}
-                      className="absolute left-2.5 sm:left-4 top-1/2 -translate-y-1/2 z-20 w-8 h-8 sm:w-12 sm:h-12 rounded-full bg-white/80 backdrop-blur-md border border-slate-200 flex items-center justify-center text-slate-800 hover:bg-gold hover:text-white transition-all duration-200 shadow-md"
-                      aria-label="Önceki görsel"
-                    >
-                      <ChevronLeft size={18} className="sm:w-5 sm:h-5" />
-                    </button>
-                    <button
-                      onClick={nextSlide}
-                      className="absolute right-2.5 sm:right-4 top-1/2 -translate-y-1/2 z-20 w-8 h-8 sm:w-12 sm:h-12 rounded-full bg-white/80 backdrop-blur-md border border-slate-200 flex items-center justify-center text-slate-800 hover:bg-gold hover:text-white transition-all duration-200 shadow-md"
-                      aria-label="Sonraki görsel"
-                    >
-                      <ChevronRight size={18} className="sm:w-5 sm:h-5" />
-                    </button>
-                  </>
-                )}
+              {/* Navigation Buttons */}
+              {sliders.length > 1 && (
+                <>
+                  <button
+                    onClick={prevSlide}
+                    className="absolute left-1.5 sm:left-4 top-1/2 -translate-y-1/2 z-20 w-7 h-7 sm:w-11 sm:h-11 rounded-full bg-white/85 backdrop-blur-md border border-slate-200 flex items-center justify-center text-slate-800 hover:bg-gold hover:text-white transition-all duration-200 shadow-md"
+                    aria-label="Önceki görsel"
+                  >
+                    <ChevronLeft size={16} className="sm:w-5 sm:h-5" />
+                  </button>
+                  <button
+                    onClick={nextSlide}
+                    className="absolute right-1.5 sm:right-4 top-1/2 -translate-y-1/2 z-20 w-7 h-7 sm:w-11 sm:h-11 rounded-full bg-white/85 backdrop-blur-md border border-slate-200 flex items-center justify-center text-slate-800 hover:bg-gold hover:text-white transition-all duration-200 shadow-md"
+                    aria-label="Sonraki görsel"
+                  >
+                    <ChevronRight size={16} className="sm:w-5 sm:h-5" />
+                  </button>
+                </>
+              )}
 
-                {/* Dot Indicators */}
-                {sliders.length > 1 && (
-                  <div className="absolute top-5 right-5 z-20 flex items-center gap-1.5 bg-white/80 backdrop-blur-md px-3 py-1.5 rounded-full border border-slate-200 shadow-sm">
-                    {sliders.map((_, i) => (
-                      <button
-                        key={i}
-                        onClick={() => goToSlide(i)}
-                        className={`transition-all duration-300 rounded-full ${
-                          i === currentSlide
-                            ? "w-6 h-2 bg-gold"
-                            : "w-2 h-2 bg-slate-400 hover:bg-slate-600"
-                        }`}
-                        aria-label={`Slide ${i + 1}`}
-                      />
-                    ))}
-                  </div>
-                )}
-              </>
-            ) : (
-              <>
-                <Image
-                  src="https://images.unsplash.com/photo-1550617931-e17a7b70dce2?w=3840&q=100&auto=format&fit=crop"
-                  alt="Premium pastacılık ürünleri"
-                  fill
-                  priority
-                  unoptimized
-                  className="object-cover object-center hero-slider-image"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-900/85 via-transparent to-transparent" />
-                <div className="absolute bottom-8 left-6 right-6 sm:left-10 sm:right-10 z-10">
-                  <span className="inline-block bg-gold text-white text-2xs font-bold px-2.5 py-1 rounded-md uppercase tracking-wider mb-1">
-                    Toptan Tedarik
-                  </span>
-                  <h3 className="font-heading font-bold !text-white text-xl sm:text-2xl" style={{ color: '#ffffff' }}>
-                    Premium Pastacılık & Fırıncılık Ürünleri
-                  </h3>
+              {/* Dot Indicators */}
+              {sliders.length > 1 && (
+                <div className="absolute top-2 right-2 sm:top-4 sm:right-5 z-20 flex items-center gap-1 sm:gap-1.5 bg-white/85 backdrop-blur-md px-2 py-1 sm:px-3 sm:py-1.5 rounded-full border border-slate-200 shadow-sm">
+                  {sliders.map((_, i) => (
+                    <button
+                      key={i}
+                      onClick={() => goToSlide(i)}
+                      className={`transition-all duration-300 rounded-full ${
+                        i === currentSlide
+                          ? "w-4 sm:w-6 h-1.5 sm:h-2 bg-gold"
+                          : "w-1.5 sm:w-2 h-1.5 sm:h-2 bg-slate-400 hover:bg-slate-600"
+                      }`}
+                      aria-label={`Slide ${i + 1}`}
+                    />
+                  ))}
                 </div>
-              </>
-            )}
-          </motion.div>
+              )}
+            </div>
+          ) : (
+            <div className="relative w-full aspect-[16/9] sm:aspect-[21/9] max-h-[75vh] bg-slate-100">
+              <Image
+                src="https://images.unsplash.com/photo-1550617931-e17a7b70dce2?w=3840&q=100&auto=format&fit=crop"
+                alt="Premium pastacılık ürünleri"
+                fill
+                priority
+                unoptimized
+                className="object-cover object-center hero-slider-image"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-slate-900/85 via-transparent to-transparent" />
+              <div className="absolute bottom-4 left-4 right-4 sm:bottom-8 sm:left-10 sm:right-10 z-10">
+                <span className="inline-block bg-gold text-white text-2xs font-bold px-2.5 py-1 rounded-md uppercase tracking-wider mb-1">
+                  Toptan Tedarik
+                </span>
+                <h3 className="font-heading font-bold !text-white text-base sm:text-2xl" style={{ color: "#ffffff" }}>
+                  Premium Pastacılık & Fırıncılık Ürünleri
+                </h3>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

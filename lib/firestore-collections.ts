@@ -365,7 +365,8 @@ export async function deleteBrand(brand: Brand): Promise<void> {
 export async function compressImage(
   file: File,
   maxWidth = 2048,
-  quality = 0.90
+  quality = 0.90,
+  forceWebp = false
 ): Promise<File> {
   return new Promise((resolve) => {
     // Keep SVGs and animated GIFs unchanged
@@ -382,10 +383,11 @@ export async function compressImage(
         let height = img.naturalHeight || img.height;
 
         // If image is already within max dimensions and reasonably sized, keep original without generation loss
+        const sizeThreshold = forceWebp ? 600 * 1024 : 8 * 1024 * 1024;
         if (
           width <= maxWidth &&
           height <= maxWidth &&
-          file.size < 8 * 1024 * 1024 &&
+          file.size < sizeThreshold &&
           (file.type === "image/webp" || file.type === "image/jpeg" || file.type === "image/png")
         ) {
           resolve(file);
@@ -547,16 +549,26 @@ export async function uploadImage(
     // CDN fallback skipped
   }
 
-  // 4. Guaranteed Fallback: WebP Data URL strictly optimized under Firestore's 1MB limit (< 700KB)
+  // 4. Guaranteed Fallback: High-clarity WebP Data URL safely under Firestore's 1MB limit (< 880KB)
   try {
     onProgress?.(80);
-    let targetDim = isSlider ? 1920 : 1200;
-    let targetQuality = isSlider ? 0.82 : 0.78;
+    const attempts = isSlider
+      ? [
+          { dim: 2560, quality: 0.94 },
+          { dim: 2560, quality: 0.88 },
+          { dim: 1920, quality: 0.90 },
+          { dim: 1920, quality: 0.80 },
+        ]
+      : [
+          { dim: 1400, quality: 0.88 },
+          { dim: 1200, quality: 0.82 },
+          { dim: 1000, quality: 0.76 },
+          { dim: 800, quality: 0.70 },
+        ];
     let dataUrl = "";
 
-    // Maximum 4 compression attempts to guarantee safety under 700,000 characters
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const fallbackFile = await compressImage(rawFile, targetDim, targetQuality);
+    for (const { dim, quality } of attempts) {
+      const fallbackFile = await compressImage(rawFile, dim, quality, true);
       dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result as string);
@@ -564,12 +576,10 @@ export async function uploadImage(
         reader.readAsDataURL(fallbackFile);
       });
 
-      // Firestore document hard limit is 1,048,576 bytes; stay safely under 700,000 characters
-      if (dataUrl.length < 700000) {
+      // Firestore document hard limit is 1,048,576 bytes; stay safely under 880,000 characters
+      if (dataUrl.length < 880000) {
         break;
       }
-      targetDim = Math.round(targetDim * 0.75);
-      targetQuality = Math.max(0.55, targetQuality - 0.12);
     }
 
     if (dataUrl) {

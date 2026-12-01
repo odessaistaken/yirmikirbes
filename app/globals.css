@@ -572,8 +572,7 @@ img { max-width: 100%; height: auto; }
 
 /* ─── Hero Slider Image Pristine 4K Sharpness ──────────────────────────────── */
 .hero-slider-image {
-  image-rendering: -webkit-optimize-contrast;
-  image-rendering: high-quality;
+  image-rendering: auto;
   transform: none !important;
   filter: none !important;
 }
