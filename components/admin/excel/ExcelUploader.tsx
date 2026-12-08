@@ -2,7 +2,7 @@
 
 import { useRef, useState, useCallback } from "react";
 import { UploadCloud, FileSpreadsheet, X, ImageIcon } from "lucide-react";
-import { resizeImageBase64 } from "@/lib/excel-image-extractor";
+import { prepareImageForStorage } from "@/lib/excel-image-extractor";
 import { naturalCompare, parseExcelFile, type ParsedExcelData } from "@/lib/excel-workbook";
 
 export type { ParsedExcelData } from "@/lib/excel-workbook";
@@ -13,7 +13,8 @@ interface ExcelUploaderProps {
   disabled?: boolean;
 }
 
-const resize = (src: string) => resizeImageBase64(src, 320, 320, 0.82);
+// Resimler orijinal kalitesiyle saklanır; yalnızca Firestore sınırını aşanlar yüksek kaliteyle küçültülür
+const resize = (src: string) => prepareImageForStorage(src);
 
 // ── Component ──────────────────────────────────────────────────────────────────
 

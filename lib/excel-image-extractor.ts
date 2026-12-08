@@ -56,58 +56,97 @@ function getMimeType(filename: string): string {
 }
 
 /**
- * Canvas kullanarak büyük base64 resimlerini küçük thumbnail boyutuna sıkıştırır.
- * Bu sayede Firestore 1MB limitine takılmadan onlarca resim güvenle saklanabilir.
+ * Base64 verisinin ilk baytlarından gerçek resim türünü bulur. Excel bazen
+ * WEBP/PNG verisini .jpeg uzantısıyla saklar; yanlış MIME bazı tarayıcılarda
+ * resmin hiç görünmemesine yol açar.
  */
-export async function resizeImageBase64(
-  base64Str: string,
-  maxWidth = 320,
-  maxHeight = 320,
-  quality = 0.82
+export function sniffImageMime(base64: string): string | null {
+  const head = base64.slice(0, 24);
+  if (head.startsWith("/9j/")) return "image/jpeg";
+  if (head.startsWith("iVBORw0KGgo")) return "image/png";
+  if (head.startsWith("R0lGOD")) return "image/gif";
+  if (head.startsWith("UklGR")) return "image/webp";
+  if (head.startsWith("Qk")) return "image/bmp";
+  if (head.startsWith("PHN2Zy") || head.startsWith("PD94bWw")) return "image/svg+xml";
+  return null;
+}
+
+/** data URI'nin MIME türünü içeriğe göre düzeltir (veriye dokunmaz). */
+export function fixDataUriMime(dataUri: string): string {
+  const m = /^data:([^;,]+);base64,/.exec(dataUri);
+  if (!m) return dataUri;
+  const payload = dataUri.slice(m[0].length);
+  const real = sniffImageMime(payload);
+  return real && real !== m[1] ? `data:${real};base64,${payload}` : dataUri;
+}
+
+/**
+ * Firestore'da tek bir resim için ayrılan en büyük boyut (data URI karakteri).
+ * Bir belge en fazla 1 MiB olabildiği için satırın diğer alanlarına da yer kalır.
+ */
+export const MAX_STORED_IMAGE_CHARS = 800_000;
+
+/**
+ * Resmi EN YÜKSEK kalitede saklamaya hazırlar:
+ *  - Sığıyorsa Excel'deki orijinal dosya bayt bayt aynen korunur (yeniden
+ *    sıkıştırma, küçültme yok).
+ *  - Yalnızca Firestore sınırını aşan çok büyük resimler, sınıra sığana kadar
+ *    yüksek kaliteyle (0.92) ve olabildiğince büyük boyutta yeniden kodlanır.
+ */
+export async function prepareImageForStorage(
+  dataUri: string,
+  maxChars = MAX_STORED_IMAGE_CHARS
 ): Promise<string> {
-  if (typeof window === "undefined" || !base64Str.startsWith("data:image")) {
-    return base64Str;
-  }
+  if (!dataUri.startsWith("data:image")) return dataUri;
+  const original = fixDataUriMime(dataUri);
+  if (original.length <= maxChars) return original;
+  if (typeof window === "undefined") return original;
 
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
-      let width = img.width;
-      let height = img.height;
-
-      if (width <= maxWidth && height <= maxHeight && base64Str.length < 40000) {
-        resolve(base64Str);
-        return;
-      }
-
-      if (width > height) {
-        if (width > maxWidth) {
-          height = Math.round((height * maxWidth) / width);
-          width = maxWidth;
-        }
-      } else if (height > maxHeight) {
-        width = Math.round((width * maxHeight) / height);
-        height = maxHeight;
-      }
-
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, width);
-      canvas.height = Math.max(1, height);
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        resolve(base64Str);
-        return;
-      }
-      // Şeffaf PNG'ler JPEG'de siyah olmasın
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL("image/jpeg", quality));
-    };
-    img.onerror = () => resolve(base64Str);
-    img.src = base64Str;
+  const img = await new Promise<HTMLImageElement | null>((resolve) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => resolve(null);
+    el.src = original;
   });
+  if (!img || !img.naturalWidth) return original;
+
+  const keepAlpha = /^data:image\/(png|gif|webp)/.test(original);
+  let scale = Math.min(1, 2400 / Math.max(img.naturalWidth, img.naturalHeight));
+  let best = original;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return original;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    let out = "";
+    if (keepAlpha) {
+      ctx.drawImage(img, 0, 0, w, h);
+      out = canvas.toDataURL("image/webp", 0.92);
+      if (!out.startsWith("data:image/webp")) out = "";
+    }
+    if (!out) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      out = canvas.toDataURL("image/jpeg", 0.92);
+    }
+    best = out;
+    if (out.length <= maxChars) return out;
+    scale *= 0.85;
+  }
+  return best;
+}
+
+/**
+ * @deprecated Kaliteyi düşürür; yeni kodda prepareImageForStorage kullanın.
+ */
+export async function resizeImageBase64(base64Str: string): Promise<string> {
+  return prepareImageForStorage(base64Str);
 }
 
 // ── XML yardımcıları ──────────────────────────────────────────────────────────
@@ -200,7 +239,7 @@ export async function extractExcelEmbeddedImages(
     const f = zip.file(path);
     if (!f) return null;
     const b64 = await f.async("base64");
-    const uri = `data:${getMimeType(path)};base64,${b64}`;
+    const uri = `data:${sniffImageMime(b64) ?? getMimeType(path)};base64,${b64}`;
     mediaCache.set(path, uri);
     return uri;
   };

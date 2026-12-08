@@ -14,7 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import toast from "react-hot-toast";
-import { resizeImageBase64 } from "@/lib/excel-image-extractor";
+import { prepareImageForStorage } from "@/lib/excel-image-extractor";
 
 interface ExcelRowEditModalProps {
   isOpen: boolean;
@@ -108,8 +108,8 @@ export default function ExcelRowEditModal({
       reader.onload = async (e) => {
         const rawBase64 = e.target?.result as string;
         if (rawBase64) {
-          // Resize & compress for safety
-          const compressed = await resizeImageBase64(rawBase64, 400, 400, 0.85);
+          // Orijinal kalite korunur; yalnızca Firestore sınırını aşan resimler küçültülür
+          const compressed = await prepareImageForStorage(rawBase64);
           handleFieldChange(imageKey, compressed);
           toast.success("Yeni görsel başarıyla yüklendi.");
         }
