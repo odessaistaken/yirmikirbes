@@ -10,11 +10,13 @@
 
 import {
   collection,
-  addDoc,
   getDocs,
   getDoc,
   deleteDoc,
   updateDoc,
+  setDoc,
+  writeBatch,
+  deleteField,
   doc,
   query,
   orderBy,
@@ -34,6 +36,10 @@ export interface ExcelImportRecord {
   rowCount: number;
   columns: string[];
   rows: Record<string, unknown>[];
+  /** Aynı toplu yüklemede içe aktarılan kayıtlar */
+  batchId?: string;
+  /** Toplu yüklemedeki sıra (dosya/sayfa sırası) */
+  batchIndex?: number;
 }
 
 export interface NewExcelImport {
@@ -225,6 +231,7 @@ export function detectRowFields(
     "category",
     "grup",
     "tür",
+    "bölüm",
     /kategori/i,
     /category/i,
   ]);
@@ -309,6 +316,120 @@ export function detectRowFields(
 }
 
 // ── Service Functions ──────────────────────────────────────────────────────────
+//
+// Satırlar ana belgede DEĞİL, "excelImports/{id}/rowChunks/{0000}" alt
+// koleksiyonunda parça parça saklanır. Firestore'un belge başına 1 MB sınırı
+// yüzünden resimli büyük dosyalar eskiden hiç kaydedilemiyordu. Her parça
+// `index` alanı taşır ve satırlar parça sırası + parça içi dizi sırasıyla,
+// yani Excel'deki sırayla, birebir geri okunur.
+
+const CHUNKS = "rowChunks";
+/** Bir parçanın hedef boyutu (bayt, yaklaşık). Firestore sınırı 1 MiB. */
+const CHUNK_BYTES = 700_000;
+
+function estimateBytes(value: unknown): number {
+  // UTF-8 boyutunu yaklaşık hesapla (Türkçe karakterler 2 bayt)
+  const json = JSON.stringify(value) ?? "";
+  let extra = 0;
+  for (let i = 0; i < json.length; i++) if (json.charCodeAt(i) > 127) extra++;
+  return json.length + extra;
+}
+
+/** Satırları sırayı bozmadan ~700 KB'lık parçalara böler. */
+export function chunkRows(
+  rows: Record<string, unknown>[],
+  maxBytes = CHUNK_BYTES
+): Record<string, unknown>[][] {
+  const chunks: Record<string, unknown>[][] = [];
+  let current: Record<string, unknown>[] = [];
+  let size = 0;
+  for (const row of rows) {
+    const b = estimateBytes(row) + 16;
+    if (current.length > 0 && size + b > maxBytes) {
+      chunks.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(row);
+    size += b;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+/** Firestore'un kabul etmediği değerleri (undefined, NaN, iç içe dizi) temizler. */
+function sanitizeRow(row: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(row)) {
+    const key = k.trim() === "" ? "Sütun" : /^__.*__$/.test(k) ? `_${k}_` : k;
+    if (v === undefined || v === null) out[key] = "";
+    else if (typeof v === "number" && !Number.isFinite(v)) out[key] = String(v);
+    else if (v instanceof Date) out[key] = v.toISOString();
+    else if (typeof v === "object") out[key] = JSON.stringify(v);
+    else out[key] = v;
+  }
+  return out;
+}
+
+interface StoredRecordMeta extends Omit<ExcelImportRecord, "id" | "rows"> {
+  rows?: Record<string, unknown>[];
+  chunkCount?: number;
+  chunkRowCounts?: number[];
+}
+
+async function loadRows(db: Firestore, id: string, meta: StoredRecordMeta): Promise<Record<string, unknown>[]> {
+  // Eski kayıtlar: satırlar doğrudan ana belgede
+  if (Array.isArray(meta.rows) && !meta.chunkCount) return meta.rows;
+  const snap = await getDocs(query(collection(db, COLLECTION, id, CHUNKS), orderBy("index", "asc")));
+  const rows: Record<string, unknown>[] = [];
+  for (const d of snap.docs) {
+    const chunkRows = (d.data().rows as Record<string, unknown>[]) || [];
+    rows.push(...chunkRows);
+  }
+  return rows;
+}
+
+function toRecord(id: string, meta: StoredRecordMeta, rows: Record<string, unknown>[]): ExcelImportRecord {
+  const { chunkCount: _c, chunkRowCounts: _r, rows: _rows, ...rest } = meta;
+  void _c;
+  void _r;
+  void _rows;
+  return { id, ...(rest as Omit<ExcelImportRecord, "id" | "rows">), rows };
+}
+
+async function writeChunks(
+  db: Firestore,
+  recordId: string,
+  rows: Record<string, unknown>[]
+): Promise<number[]> {
+  const chunks = chunkRows(rows.map(sanitizeRow));
+  // Her parça ayrı istek: tek bir toplu istek 10 MB sınırını aşabilir.
+  for (let i = 0; i < chunks.length; i++) {
+    await setDoc(doc(db, COLLECTION, recordId, CHUNKS, String(i).padStart(4, "0")), {
+      index: i,
+      rows: chunks[i],
+    });
+  }
+  return chunks.map((c) => c.length);
+}
+
+async function deleteChunks(db: Firestore, recordId: string, fromIndex = 0): Promise<void> {
+  const snap = await getDocs(collection(db, COLLECTION, recordId, CHUNKS));
+  const toDelete = snap.docs.filter((d) => Number(d.data().index) >= fromIndex);
+  for (let i = 0; i < toDelete.length; i += 400) {
+    const batch = writeBatch(db);
+    toDelete.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  }
+}
+
+/** Toplu yüklemede aynı anda içe aktarılan dosyalar kendi sıralarıyla listelenir. */
+function compareRecords(a: ExcelImportRecord, b: ExcelImportRecord): number {
+  const ta = a.importedAt?.toMillis?.() ?? 0;
+  const tb = b.importedAt?.toMillis?.() ?? 0;
+  if (a.batchId && a.batchId === b.batchId) return (a.batchIndex ?? 0) - (b.batchIndex ?? 0);
+  return tb - ta;
+}
 
 /**
  * Tüm Excel import kayıtlarını en yeniden eskiye doğru getirir.
@@ -318,10 +439,13 @@ export async function getAllExcelImports(
 ): Promise<ExcelImportRecord[]> {
   const q = query(collection(db, COLLECTION), orderBy("importedAt", "desc"));
   const snap = await getDocs(q);
-  return snap.docs.map((d) => ({
-    id: d.id,
-    ...(d.data() as Omit<ExcelImportRecord, "id">),
-  }));
+  const records = await Promise.all(
+    snap.docs.map(async (d) => {
+      const meta = d.data() as StoredRecordMeta;
+      return toRecord(d.id, meta, await loadRows(db, d.id, meta));
+    })
+  );
+  return records.sort(compareRecords);
 }
 
 /**
@@ -334,25 +458,38 @@ export async function getExcelImportById(
   const ref = doc(db, COLLECTION, id);
   const snap = await getDoc(ref);
   if (!snap.exists()) return null;
-  return {
-    id: snap.id,
-    ...(snap.data() as Omit<ExcelImportRecord, "id">),
-  };
+  const meta = snap.data() as StoredRecordMeta;
+  return toRecord(snap.id, meta, await loadRows(db, snap.id, meta));
 }
 
 /**
  * Yeni bir Excel import kaydı oluşturur.
- * Her yükleme ayrı bir kayıt olarak tarih damgasıyla saklanır.
+ * Önce satır parçaları yazılır, ana belge en son yazılır: yarıda kalan bir
+ * yükleme listede eksik veriyle görünmez.
  */
 export async function createExcelImport(
   db: Firestore,
-  data: NewExcelImport
+  data: NewExcelImport,
+  options: { importedAt?: Timestamp; batchId?: string; batchIndex?: number } = {}
 ): Promise<string> {
-  const docRef = await addDoc(collection(db, COLLECTION), {
-    ...data,
-    importedAt: Timestamp.now(),
-  });
-  return docRef.id;
+  const ref = doc(collection(db, COLLECTION));
+  try {
+    const chunkRowCounts = await writeChunks(db, ref.id, data.rows);
+    await setDoc(ref, {
+      fileName: data.fileName,
+      sheetName: data.sheetName,
+      rowCount: data.rows.length,
+      columns: data.columns,
+      importedAt: options.importedAt ?? Timestamp.now(),
+      ...(options.batchId ? { batchId: options.batchId, batchIndex: options.batchIndex ?? 0 } : {}),
+      chunkCount: chunkRowCounts.length,
+      chunkRowCounts,
+    });
+  } catch (err) {
+    await deleteChunks(db, ref.id).catch(() => undefined);
+    throw err;
+  }
+  return ref.id;
 }
 
 /**
@@ -364,15 +501,19 @@ export async function updateExcelImportRows(
   newRows: Record<string, unknown>[]
 ): Promise<void> {
   const ref = doc(db, COLLECTION, recordId);
+  const chunkRowCounts = await writeChunks(db, recordId, newRows);
   await updateDoc(ref, {
-    rows: newRows,
+    rows: deleteField(),
     rowCount: newRows.length,
+    chunkCount: chunkRowCounts.length,
+    chunkRowCounts,
     updatedAt: serverTimestamp(),
   });
+  await deleteChunks(db, recordId, chunkRowCounts.length);
 }
 
 /**
- * Belirtilen ID'li kayıttaki tek bir satırı günceller.
+ * Belirtilen ID'li kayıttaki tek bir satırı günceller (satır sırası değişmez).
  */
 export async function updateExcelImportRow(
   db: Firestore,
@@ -380,28 +521,51 @@ export async function updateExcelImportRow(
   rowIndex: number,
   updatedRow: Record<string, unknown>
 ): Promise<void> {
-  const record = await getExcelImportById(db, recordId);
-  if (!record) throw new Error("İçe aktarım kaydı bulunamadı.");
+  const ref = doc(db, COLLECTION, recordId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) throw new Error("İçe aktarım kaydı bulunamadı.");
+  const meta = snap.data() as StoredRecordMeta;
 
-  const newRows = [...record.rows];
-  if (rowIndex < 0 || rowIndex >= newRows.length) {
-    throw new Error("Geçersiz satır indeksi.");
+  if (!meta.chunkCount || !meta.chunkRowCounts) {
+    // Eski (tek belgeli) kayıt: parçalı yapıya taşıyarak güncelle
+    const rows = [...(meta.rows || [])];
+    if (rowIndex < 0 || rowIndex >= rows.length) throw new Error("Geçersiz satır indeksi.");
+    rows[rowIndex] = updatedRow;
+    await updateExcelImportRows(db, recordId, rows);
+    return;
   }
 
-  newRows[rowIndex] = updatedRow;
-
-  await updateDoc(doc(db, COLLECTION, recordId), {
-    rows: newRows,
-    updatedAt: serverTimestamp(),
-  });
+  let offset = 0;
+  for (let i = 0; i < meta.chunkRowCounts.length; i++) {
+    const count = meta.chunkRowCounts[i];
+    if (rowIndex < offset + count) {
+      const chunkRef = doc(db, COLLECTION, recordId, CHUNKS, String(i).padStart(4, "0"));
+      const chunkSnap = await getDoc(chunkRef);
+      const rows = [...((chunkSnap.data()?.rows as Record<string, unknown>[]) || [])];
+      rows[rowIndex - offset] = sanitizeRow(updatedRow);
+      if (estimateBytes(rows) > 950_000) {
+        // Parça sınırı aşılıyor (örn. büyük resim): tüm satırları yeniden parçala
+        const all = await loadRows(db, recordId, meta);
+        all[rowIndex] = updatedRow;
+        await updateExcelImportRows(db, recordId, all);
+        return;
+      }
+      await setDoc(chunkRef, { index: i, rows });
+      await updateDoc(ref, { updatedAt: serverTimestamp() });
+      return;
+    }
+    offset += count;
+  }
+  throw new Error("Geçersiz satır indeksi.");
 }
 
 /**
- * Belirtilen ID'li Excel import kaydını siler.
+ * Belirtilen ID'li Excel import kaydını (satır parçalarıyla birlikte) siler.
  */
 export async function deleteExcelImport(
   db: Firestore,
   id: string
 ): Promise<void> {
+  await deleteChunks(db, id);
   await deleteDoc(doc(db, COLLECTION, id));
 }

@@ -7,6 +7,7 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import toast from "react-hot-toast";
 import { FileSpreadsheet, RefreshCw, Database, Info, Maximize2 } from "lucide-react";
+import { Timestamp } from "firebase/firestore";
 import { requireDb } from "@/lib/firebase";
 import {
   getAllExcelImports,
@@ -23,7 +24,8 @@ import ExcelDataTable from "@/components/admin/excel/ExcelDataTable";
 export default function ExcelVeriPage() {
   const [records, setRecords] = useState<ExcelImportRecord[]>([]);
   const [loadingRecords, setLoadingRecords] = useState(true);
-  const [parsedData, setParsedData] = useState<ParsedExcelData | null>(null);
+  const [parsedData, setParsedData] = useState<ParsedExcelData[] | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
 
   // ── Fetch existing records ─────────────────────────────────────────────────
@@ -46,27 +48,53 @@ export default function ExcelVeriPage() {
   }, [fetchRecords]);
 
   // ── Upload & confirm ───────────────────────────────────────────────────────
-  const handleConfirmImport = async (data: ParsedExcelData) => {
+  const handleConfirmImport = async (items: ParsedExcelData[]) => {
+    if (items.length === 0) return;
     setImporting(true);
+    const db = requireDb();
+    // Aynı toplu yüklemedeki dosyalar seçildikleri sırayla listelensin
+    const importedAt = Timestamp.now();
+    const batchId = items.length > 1 ? `${importedAt.toMillis()}-${Math.random().toString(36).slice(2, 8)}` : undefined;
+    const done: string[] = [];
     try {
-      const db = requireDb();
-      await createExcelImport(db, {
-        fileName: data.fileName,
-        sheetName: data.sheetName,
-        rowCount: data.rows.length,
-        columns: data.columns,
-        rows: data.rows,
-      });
+      for (let i = 0; i < items.length; i++) {
+        const data = items[i];
+        setProgress(`${i + 1}/${items.length}: ${data.fileName} › ${data.sheetName}`);
+        await createExcelImport(
+          db,
+          {
+            fileName: data.fileName,
+            sheetName: data.sheetName,
+            rowCount: data.rows.length,
+            columns: data.columns,
+            rows: data.rows,
+          },
+          { importedAt, batchId, batchIndex: i }
+        );
+        done.push(`${data.fileName} › ${data.sheetName}`);
+      }
+      const total = items.reduce((s, d) => s + d.rows.length, 0);
       toast.success(
-        `"${data.fileName}" başarıyla içe aktarıldı. ${data.rows.length.toLocaleString("tr-TR")} satır kaydedildi.`
+        items.length === 1
+          ? `"${items[0].fileName}" başarıyla içe aktarıldı. ${total.toLocaleString("tr-TR")} satır kaydedildi.`
+          : `${items.length} sayfa başarıyla içe aktarıldı. Toplam ${total.toLocaleString("tr-TR")} satır kaydedildi.`
       );
       setParsedData(null);
-      await fetchRecords();
     } catch (err) {
       console.error("Excel import create error:", err);
-      toast.error("Veri kaydedilirken hata oluştu. Lütfen tekrar deneyin.");
+      const failed = items[done.length];
+      toast.error(
+        `"${failed?.fileName} › ${failed?.sheetName}" kaydedilemedi.` +
+          (done.length > 0 ? ` Önceki ${done.length} sayfa kaydedildi.` : "") +
+          " Lütfen tekrar deneyin.",
+        { duration: 8000 }
+      );
+      // Kaydedilenleri listeden çıkar; kalanlar tekrar denenebilsin
+      setParsedData(items.slice(done.length));
     } finally {
+      setProgress(null);
       setImporting(false);
+      await fetchRecords();
     }
   };
 
@@ -155,14 +183,19 @@ export default function ExcelVeriPage() {
         />
 
         {/* Parsed summary — show after file selected but before confirming */}
+        {progress && (
+          <p className="mt-4 text-xs text-slate-600 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5">
+            Kaydediliyor {progress}
+          </p>
+        )}
         {parsedData && !importing && (
           <div className="mt-4 flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-4 py-3">
             <div className="text-sm text-slate-700">
-              <span className="font-semibold">{parsedData.fileName}</span>
+              <span className="font-semibold">
+                {parsedData.length === 1 ? parsedData[0].fileName : `${parsedData.length} sayfa`}
+              </span>
               <span className="text-slate-400 mx-2">·</span>
-              <span>{parsedData.rows.length.toLocaleString("tr-TR")} satır</span>
-              <span className="text-slate-400 mx-2">·</span>
-              <span>{parsedData.columns.length} kolon</span>
+              <span>{parsedData.reduce((s, d) => s + d.rows.length, 0).toLocaleString("tr-TR")} satır</span>
             </div>
             <button
               onClick={() => setParsedData(parsedData)}
@@ -215,7 +248,8 @@ export default function ExcelVeriPage() {
       {/* Import Modal */}
       {parsedData && (
         <ExcelImportModal
-          data={parsedData}
+          key={parsedData.map((d) => `${d.fileName}/${d.sheetName}`).join("|")}
+          items={parsedData}
           importing={importing}
           onConfirm={handleConfirmImport}
           onCancel={() => setParsedData(null)}

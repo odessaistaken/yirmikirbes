@@ -123,7 +123,8 @@ function ImportedDataContent() {
         set.add(detected.category.trim());
       }
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b, "tr"));
+    // Kategoriler de dosyada ilk göründükleri sırayla listelenir
+    return Array.from(set);
   }, [activeRecord]);
 
   // Statistics
@@ -188,12 +189,8 @@ function ImportedDataContent() {
       return true;
     });
 
-    // Alfabetik sıralama: Başlığa / ürün adına göre A-Z
-    return [...matched].sort((a, b) => {
-      const titleA = (detectRowFields(a, activeRecord.columns).title || "").trim();
-      const titleB = (detectRowFields(b, activeRecord.columns).title || "").trim();
-      return titleA.localeCompare(titleB, "tr", { sensitivity: "base" });
-    });
+    // Satırlar Excel dosyasındaki sırayla gösterilir (alfabetik sıralama YOK).
+    return matched;
   }, [activeRecord, searchQuery, selectedCategory, imageFilter]);
 
   // Save row edit handler

@@ -1,171 +1,89 @@
 "use client";
 
 import { useRef, useState, useCallback } from "react";
-import * as XLSX from "xlsx";
-import { UploadCloud, FileSpreadsheet, X, ChevronDown, ImageIcon, CheckCircle2 } from "lucide-react";
-import { extractExcelEmbeddedImages, resizeImageBase64 } from "@/lib/excel-image-extractor";
-import { buildSheetTable, insertImageColumn } from "@/lib/excel-parse";
+import { UploadCloud, FileSpreadsheet, X, ImageIcon } from "lucide-react";
+import { resizeImageBase64 } from "@/lib/excel-image-extractor";
+import { naturalCompare, parseExcelFile, type ParsedExcelData } from "@/lib/excel-workbook";
 
-// ── Types ──────────────────────────────────────────────────────────────────────
-
-export interface ParsedExcelData {
-  fileName: string;
-  sheetName: string;
-  sheetNames: string[];
-  columns: string[];
-  rows: Record<string, unknown>[];
-  extractedImagesCount?: number;
-}
+export type { ParsedExcelData } from "@/lib/excel-workbook";
 
 interface ExcelUploaderProps {
-  onParsed: (data: ParsedExcelData) => void;
+  /** Seçilen tüm dosyaların tüm sayfaları, dosya adı (doğal) sırasıyla */
+  onParsed: (data: ParsedExcelData[]) => void;
   disabled?: boolean;
 }
+
+const resize = (src: string) => resizeImageBase64(src, 320, 320, 0.82);
 
 // ── Component ──────────────────────────────────────────────────────────────────
 
 export default function ExcelUploader({ onParsed, disabled }: ExcelUploaderProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
-  const [fileName, setFileName] = useState<string | null>(null);
-  const [sheetNames, setSheetNames] = useState<string[]>([]);
-  const [selectedSheet, setSelectedSheet] = useState<string>("");
-  const [workbook, setWorkbook] = useState<XLSX.WorkBook | null>(null);
-  const [fileBuffer, setFileBuffer] = useState<ArrayBuffer | null>(null);
-  const [parsing, setParsing] = useState(false);
+  const [fileNames, setFileNames] = useState<string[]>([]);
+  const [parsing, setParsing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [extractedImageCount, setExtractedImageCount] = useState<number>(0);
+  const [summary, setSummary] = useState<{ sheets: number; rows: number; images: number } | null>(null);
 
-  // ── Parse workbook for a specific sheet with image mapping ──────────────────
-  const parseSheet = useCallback(
-    async (
-      wb: XLSX.WorkBook,
-      sheet: string,
-      fname: string,
-      allSheets: string[],
-      buffer?: ArrayBuffer | null
-    ) => {
-      const ws = wb.Sheets[sheet];
-      if (!ws) return;
-
-      // 1. Gömülü resimleri bu sayfa için ZIP'ten çıkar
-      let imagesByRow: Record<number, string> = {};
-      let imagesByCell: Record<string, string> = {};
-      const activeBuf = buffer || fileBuffer;
-
-      if (activeBuf && fname.match(/\.xlsx$/i)) {
-        try {
-          const imgResult = await extractExcelEmbeddedImages(activeBuf, sheet);
-          imagesByRow = imgResult.imagesByRow;
-          imagesByCell = imgResult.imagesByCell || {};
-        } catch (imgErr) {
-          console.warn("Gömülü resim çıkarma atlandı:", imgErr);
-        }
-      }
-
-      // 2. Ham satırları al
-      const rawRows = XLSX.utils.sheet_to_json<unknown[]>(ws, {
-        header: 1,
-        defval: "",
-      });
-
-      if (rawRows.length === 0) {
-        setError("Seçilen sayfada veri bulunamadı.");
-        return;
-      }
-
-      // 3–6. Başlık tespiti, sütun temizliği ve satırlar (lib/excel-parse.ts)
-      const { columns, rows } = buildSheetTable(rawRows);
-
-      // Gömülü resimleri tam 1-e-1 satır eşleştir (kayma olmadan)
-      const parsedRows: Record<string, unknown>[] = [];
-      let totalFoundImages = 0;
-
-      for (const { sourceIndex, data } of rows) {
-        const rowObj = data;
-        const foundImg = imagesByRow[sourceIndex] || "";
-
-        if (foundImg) {
-          const compressed = await resizeImageBase64(foundImg, 320, 320, 0.82);
-          rowObj["Görsel"] = compressed;
-          totalFoundImages++;
-        }
-
-        parsedRows.push(rowObj);
-      }
-
-      // "Görsel" sütununu sütun listesine mantıklı bir konuma ekle
-      const finalColumns = insertImageColumn(columns, totalFoundImages > 0);
-
-      setExtractedImageCount(totalFoundImages);
-
-      onParsed({
-        fileName: fname,
-        sheetName: sheet,
-        sheetNames: allSheets,
-        columns: finalColumns,
-        rows: parsedRows,
-        extractedImagesCount: totalFoundImages,
-      });
-    },
-    [fileBuffer, onParsed]
-  );
-
-  // ── Process a File object ────────────────────────────────────────────────────
-  const processFile = useCallback(
-    async (file: File) => {
-      if (!file.name.match(/\.(xlsx|xls|csv)$/i)) {
+  // ── Process selected files ───────────────────────────────────────────────────
+  const processFiles = useCallback(
+    async (list: FileList | File[]) => {
+      const files = Array.from(list);
+      const valid = files.filter((f) => /\.(xlsx|xlsm|xls|csv)$/i.test(f.name));
+      const invalid = files.filter((f) => !valid.includes(f));
+      if (valid.length === 0) {
         setError("Lütfen geçerli bir Excel (.xlsx, .xls) veya CSV dosyası seçin.");
         return;
       }
 
-      setError(null);
-      setParsing(true);
-      setFileName(file.name);
-      setExtractedImageCount(0);
+      valid.sort((a, b) => naturalCompare(a.name, b.name));
+      setError(
+        invalid.length > 0
+          ? `Desteklenmeyen dosyalar atlandı: ${invalid.map((f) => f.name).join(", ")}`
+          : null
+      );
+      setFileNames(valid.map((f) => f.name));
+      setSummary(null);
 
-      try {
-        const buffer = await file.arrayBuffer();
-        setFileBuffer(buffer);
-
-        const wb = XLSX.read(buffer, { type: "array" });
-        const sheets = wb.SheetNames;
-
-        setWorkbook(wb);
-        setSheetNames(sheets);
-        setSelectedSheet(sheets[0]);
-
-        await parseSheet(wb, sheets[0], file.name, sheets, buffer);
-      } catch (err) {
-        console.error("Excel dosya okuma hatası:", err);
-        setError("Dosya okunurken hata oluştu. Lütfen geçerli bir Excel dosyası kullanın.");
-      } finally {
-        setParsing(false);
+      const all: ParsedExcelData[] = [];
+      const failed: string[] = [];
+      for (const file of valid) {
+        setParsing(file.name);
+        try {
+          const buffer = await file.arrayBuffer();
+          const sheets = await parseExcelFile(buffer, file.name, resize);
+          all.push(...sheets);
+        } catch (err) {
+          console.error(`Excel dosya okuma hatası (${file.name}):`, err);
+          failed.push(file.name);
+        }
       }
-    },
-    [parseSheet]
-  );
+      setParsing(null);
 
-  // ── Sheet change ─────────────────────────────────────────────────────────────
-  const handleSheetChange = async (sheet: string) => {
-    if (!workbook || !fileName) return;
-    setSelectedSheet(sheet);
-    setParsing(true);
-    try {
-      await parseSheet(workbook, sheet, fileName, sheetNames, fileBuffer);
-    } finally {
-      setParsing(false);
-    }
-  };
+      if (failed.length > 0) {
+        setError(`Okunamayan dosyalar: ${failed.join(", ")}. Lütfen geçerli bir Excel dosyası kullanın.`);
+      }
+
+      const withRows = all.filter((d) => d.rows.length > 0);
+      if (withRows.length === 0) {
+        if (failed.length === 0) setError("Seçilen dosyalarda ürün satırı bulunamadı.");
+        return;
+      }
+
+      setSummary({
+        sheets: withRows.length,
+        rows: withRows.reduce((s, d) => s + d.rows.length, 0),
+        images: withRows.reduce((s, d) => s + (d.extractedImagesCount || 0), 0),
+      });
+      onParsed(withRows);
+    },
+    [onParsed]
+  );
 
   // ── Reset ────────────────────────────────────────────────────────────────────
   const handleReset = () => {
-    setFileName(null);
-    setSheetNames([]);
-    setSelectedSheet("");
-    setWorkbook(null);
-    setFileBuffer(null);
-    setExtractedImageCount(0);
+    setFileNames([]);
+    setSummary(null);
     setError(null);
     if (inputRef.current) inputRef.current.value = "";
   };
@@ -179,15 +97,17 @@ export default function ExcelUploader({ onParsed, disabled }: ExcelUploaderProps
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) processFile(file);
+    if (disabled || parsing) return;
+    if (e.dataTransfer.files?.length) processFiles(e.dataTransfer.files);
   };
+
+  const hasFiles = fileNames.length > 0;
 
   return (
     <div className="space-y-4">
       {/* Drop Zone */}
       <div
-        onClick={() => !disabled && !fileName && inputRef.current?.click()}
+        onClick={() => !disabled && !parsing && inputRef.current?.click()}
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
@@ -197,7 +117,7 @@ export default function ExcelUploader({ onParsed, disabled }: ExcelUploaderProps
           ${
             dragging
               ? "border-amber-400 bg-amber-50 scale-[1.01]"
-              : fileName
+              : hasFiles
               ? "border-green-300 bg-green-50"
               : "border-slate-300 bg-slate-50 hover:border-amber-400 hover:bg-amber-50/40"
           }
@@ -206,12 +126,12 @@ export default function ExcelUploader({ onParsed, disabled }: ExcelUploaderProps
         <input
           ref={inputRef}
           type="file"
-          accept=".xlsx,.xls,.csv"
+          multiple
+          accept=".xlsx,.xlsm,.xls,.csv"
           className="hidden"
           disabled={disabled}
           onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) processFile(file);
+            if (e.target.files?.length) processFiles(e.target.files);
           }}
         />
 
@@ -220,49 +140,52 @@ export default function ExcelUploader({ onParsed, disabled }: ExcelUploaderProps
             <>
               <div className="w-10 h-10 border-2 border-amber-400 border-t-transparent rounded-full animate-spin mb-3" />
               <p className="text-slate-600 text-sm font-medium">
-                Excel okunuyor ve gömülü resimler çıkarılıyor…
+                Okunuyor: <span className="font-semibold">{parsing}</span>
               </p>
+              <p className="text-slate-400 text-xs mt-1">Tüm sayfalar ve gömülü resimler çıkarılıyor…</p>
             </>
-          ) : fileName ? (
+          ) : hasFiles ? (
             <>
               <div className="w-12 h-12 bg-green-100 rounded-2xl flex items-center justify-center mb-3">
                 <FileSpreadsheet size={24} className="text-green-600" />
               </div>
-              <p className="text-slate-900 font-semibold text-sm truncate max-w-xs">
-                {fileName}
+              <p className="text-slate-900 font-semibold text-sm truncate max-w-md">
+                {fileNames.length === 1 ? fileNames[0] : `${fileNames.length} dosya seçildi`}
               </p>
-              <div className="flex items-center gap-2 mt-1.5 flex-wrap justify-center">
-                <span className="text-green-700 text-xs font-medium">
-                  {sheetNames.length} sayfa bulundu
-                </span>
-                {extractedImageCount > 0 && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
-                    <ImageIcon size={12} />
-                    {extractedImageCount} gömülü resim ayıklandı
+              {summary && (
+                <div className="flex items-center gap-2 mt-1.5 flex-wrap justify-center">
+                  <span className="text-green-700 text-xs font-medium">
+                    {summary.sheets} sayfa · {summary.rows.toLocaleString("tr-TR")} ürün satırı
                   </span>
-                )}
-              </div>
+                  {summary.images > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
+                      <ImageIcon size={12} />
+                      {summary.images} gömülü resim ayıklandı
+                    </span>
+                  )}
+                </div>
+              )}
+              <p className="text-slate-400 text-[11px] mt-2">Başka dosya seçmek için tıklayın</p>
             </>
           ) : (
             <>
-              <div className="w-12 h-12 bg-slate-100 rounded-2xl flex items-center justify-center mb-3 group-hover:bg-amber-100 transition-colors">
+              <div className="w-12 h-12 bg-slate-100 rounded-2xl flex items-center justify-center mb-3">
                 <UploadCloud size={24} className="text-slate-400" />
               </div>
               <p className="text-slate-700 font-semibold text-sm">
-                Excel dosyasını buraya sürükleyin
+                Excel dosyalarını buraya sürükleyin
               </p>
               <p className="text-slate-400 text-xs mt-1">
-                veya tıklayarak seçin &nbsp;·&nbsp; .xlsx, .xls, .csv
+                veya tıklayarak seçin (birden fazla dosya seçilebilir) &nbsp;·&nbsp; .xlsx, .xls, .csv
               </p>
               <p className="text-[11px] text-amber-600 font-medium mt-2 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200/60">
-                ✨ Excel içindeki gömülü hücre resimleri otomatik olarak ayıklanır
+                ✨ Tüm sayfalar, yan yana tablolar ve gömülü resimler dosyadaki sırasıyla okunur
               </p>
             </>
           )}
         </div>
 
-        {/* Remove button */}
-        {fileName && !parsing && (
+        {hasFiles && !parsing && (
           <button
             type="button"
             onClick={(e) => {
@@ -276,33 +199,6 @@ export default function ExcelUploader({ onParsed, disabled }: ExcelUploaderProps
         )}
       </div>
 
-      {/* Sheet Selector */}
-      {sheetNames.length > 1 && (
-        <div className="flex items-center gap-3">
-          <label className="text-xs font-semibold text-slate-600 whitespace-nowrap">
-            Sayfa Seç:
-          </label>
-          <div className="relative flex-1 max-w-xs">
-            <select
-              value={selectedSheet}
-              onChange={(e) => handleSheetChange(e.target.value)}
-              className="w-full appearance-none bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-sm text-slate-700 font-medium pr-9 focus:outline-none focus:ring-2 focus:ring-amber-400/50 focus:border-amber-400"
-            >
-              {sheetNames.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-            <ChevronDown
-              size={14}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Error */}
       {error && (
         <p className="text-red-600 text-xs bg-red-50 border border-red-100 px-4 py-2.5 rounded-xl">
           {error}
