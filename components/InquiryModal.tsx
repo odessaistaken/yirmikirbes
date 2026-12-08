@@ -10,22 +10,15 @@ import { motion, AnimatePresence } from "framer-motion";
 import { X, Send, CheckCircle, AlertCircle } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
+import { inquirySchema, type InquiryFormData } from "@/lib/validation/forms";
 import { collection, addDoc, serverTimestamp } from "firebase/firestore";
 import { requireDb } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 import { type Product } from "@/lib/types";
 
 /* ─── Validation schema ─────────────────────────────────────────────────── */
-const schema = z.object({
-  name: z.string().min(2, "Ad en az 2 karakter olmalıdır"),
-  company: z.string().min(2, "Firma adı gereklidir"),
-  email: z.string().email("Geçerli bir e-posta girin"),
-  phone: z.string().min(10, "Geçerli bir telefon girin"),
-  quantity: z.string().optional(),
-  message: z.string().optional(),
-});
-type FormData = z.infer<typeof schema>;
+const schema = inquirySchema;
+type FormData = InquiryFormData;
 
 interface InquiryModalProps {
   isOpen: boolean;

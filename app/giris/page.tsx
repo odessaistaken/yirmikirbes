@@ -7,16 +7,13 @@ import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
+import { loginSchema, type LoginFormData } from "@/lib/validation/forms";
 import { LogIn, Eye, EyeOff, AlertCircle } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import Logo from "@/components/Logo";
 
-const schema = z.object({
-  email: z.string().email("Geçerli bir e-posta girin"),
-  password: z.string().min(6, "Şifre en az 6 karakter olmalıdır"),
-});
-type FormData = z.infer<typeof schema>;
+const schema = loginSchema;
+type FormData = LoginFormData;
 
 export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
