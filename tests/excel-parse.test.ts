@@ -13,7 +13,7 @@ import {
   scoreHeaderRow,
   sheetToGrid,
 } from "@/lib/excel-parse";
-import { extractExcelEmbeddedImages } from "@/lib/excel-image-extractor";
+import { extractExcelEmbeddedImages, fixDataUriMime, prepareImageForStorage } from "@/lib/excel-image-extractor";
 import { naturalCompare, parseExcelFile, type ParsedExcelData } from "@/lib/excel-workbook";
 import { chunkRows, detectRowFields } from "@/lib/excel-import-service";
 
@@ -362,6 +362,26 @@ describe("hücre içine yerleştirilmiş resimler", () => {
   it("başka sayfanın resimlerini bu sayfaya karıştırmaz", async () => {
     const img = await extractExcelEmbeddedImages(readFile("1-DONUK PASTALAR.xlsx"), "Olmayan Sayfa");
     expect(img.anchors).toEqual([]);
+  });
+});
+
+describe("resim kalitesi", () => {
+  it("Excel'deki orijinal resim bayt bayt korunur (küçültme/yeniden sıkıştırma yok)", async () => {
+    const d = await parseOne("2-BUTİK PASTALAR.xlsx");
+    const zip = await JSZip.loadAsync(readFile("2-BUTİK PASTALAR.xlsx"));
+    const originals = new Set<string>();
+    for (const name of Object.keys(zip.files).filter((n) => n.startsWith("xl/media/"))) {
+      originals.add(await zip.file(name)!.async("base64"));
+    }
+    for (const row of d.rows) {
+      const stored = await prepareImageForStorage(String(row["Görsel"]));
+      expect(originals.has(stored.split(",")[1])).toBe(true);
+    }
+  });
+
+  it("uzantısı yanlış resimlerin türünü içerikten düzeltir", () => {
+    expect(fixDataUriMime("data:image/jpeg;base64,UklGRhAAAABXRUJQ")).toBe("data:image/webp;base64,UklGRhAAAABXRUJQ");
+    expect(fixDataUriMime("data:image/png;base64,/9j/4AAQ")).toBe("data:image/jpeg;base64,/9j/4AAQ");
   });
 });
 
