@@ -1,14 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { X, FileSpreadsheet, CheckCircle, AlertCircle, Table2 } from "lucide-react";
+import { X, FileSpreadsheet, CheckCircle, AlertCircle, AlertTriangle, Table2 } from "lucide-react";
 import type { ParsedExcelData } from "./ExcelUploader";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
 interface ExcelImportModalProps {
-  data: ParsedExcelData;
-  onConfirm: (data: ParsedExcelData) => void;
+  /** İçe aktarılacak sayfalar (dosya ve sayfa sırasıyla) */
+  items: ParsedExcelData[];
+  onConfirm: (items: ParsedExcelData[]) => void;
   onCancel: () => void;
   importing?: boolean;
 }
@@ -16,17 +17,23 @@ interface ExcelImportModalProps {
 // ── Component ──────────────────────────────────────────────────────────────────
 
 export default function ExcelImportModal({
-  data,
+  items,
   onConfirm,
   onCancel,
   importing = false,
 }: ExcelImportModalProps) {
-  const [page, setPage] = useState(0);
-  const PREVIEW_ROWS = 5;
+  const [active, setActive] = useState(0);
+  const [selected, setSelected] = useState<boolean[]>(() => items.map(() => true));
+  const [showAll, setShowAll] = useState(false);
+  const data = items[Math.min(active, items.length - 1)];
+  const PREVIEW_ROWS = showAll ? data.rows.length : 10;
   const previewRows = data.rows.slice(0, PREVIEW_ROWS);
+  const chosen = items.filter((_, i) => selected[i]);
+  const totalRows = chosen.reduce((s, d) => s + d.rows.length, 0);
+  const unassigned = data.unassignedCells || [];
 
   const handleConfirm = () => {
-    onConfirm(data);
+    onConfirm(chosen);
   };
 
   return (
@@ -87,6 +94,75 @@ export default function ExcelImportModal({
           </div>
         </div>
 
+        {/* File / sheet list (bulk import) */}
+        {items.length > 1 && (
+          <div className="px-6 py-3 border-b border-slate-100 bg-white max-h-40 overflow-y-auto">
+            <p className="text-xs text-slate-500 font-semibold mb-2">
+              Dosyalar ve sayfalar ({chosen.length}/{items.length} seçili · bu sırayla kaydedilecek)
+            </p>
+            <div className="flex flex-col gap-1">
+              {items.map((it, i) => (
+                <div
+                  key={`${it.fileName}-${it.sheetName}-${i}`}
+                  className={`flex items-center gap-2 rounded-lg px-2 py-1 text-xs cursor-pointer ${
+                    i === active ? "bg-amber-50 border border-amber-200" : "hover:bg-slate-50 border border-transparent"
+                  }`}
+                  onClick={() => {
+                    setActive(i);
+                    setShowAll(false);
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selected[i]}
+                    disabled={importing}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) =>
+                      setSelected((prev) => prev.map((v, j) => (j === i ? e.target.checked : v)))
+                    }
+                  />
+                  <span className="text-slate-400 w-5 text-right">{i + 1}.</span>
+                  <span className="font-semibold text-slate-800 truncate">{it.fileName}</span>
+                  <span className="text-slate-400">›</span>
+                  <span className="text-slate-600 truncate">{it.sheetName}</span>
+                  <span className="ml-auto text-slate-500 whitespace-nowrap">
+                    {it.rows.length.toLocaleString("tr-TR")} satır
+                    {(it.unassignedCells?.length || 0) > 0 && (
+                      <AlertTriangle size={11} className="inline ml-1 text-red-500" />
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Warnings / info */}
+        {(unassigned.length > 0 || (data.notes?.length || 0) > 0 || (data.unmatchedImages || 0) > 0) && (
+          <div className="px-6 py-3 border-b border-slate-100 bg-white space-y-1.5 text-xs">
+            {unassigned.length > 0 && (
+              <p className="text-red-700 bg-red-50 border border-red-100 rounded-lg px-3 py-2">
+                <strong>Dikkat:</strong> {unassigned.length} dolu hücre hiçbir ürün tablosuna yerleştirilemedi:{" "}
+                {unassigned
+                  .slice(0, 8)
+                  .map((u) => `${u.ref} (${String(u.value).slice(0, 30)})`)
+                  .join(", ")}
+                {unassigned.length > 8 ? " …" : ""}
+              </p>
+            )}
+            {(data.notes?.length || 0) > 0 && (
+              <p className="text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                Dipnot olarak algılanıp ürün sayılmayan satırlar: {data.notes!.join(" · ")}
+              </p>
+            )}
+            {(data.unmatchedImages || 0) > 0 && (
+              <p className="text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                {data.unmatchedImages} resim bir ürün satırına denk gelmedi (başlık satırındaki logo vb.).
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Columns list */}
         <div className="px-6 py-3 border-b border-slate-100 bg-white">
           <p className="text-xs text-slate-500 font-semibold mb-2">Kolonlar</p>
@@ -106,7 +182,7 @@ export default function ExcelImportModal({
         {/* Preview Table */}
         <div className="flex-1 overflow-auto px-6 py-4">
           <p className="text-xs text-slate-500 font-semibold mb-2">
-            İlk {Math.min(PREVIEW_ROWS, data.rows.length)} satır önizleme
+            {showAll ? "Tüm satırlar" : `İlk ${Math.min(PREVIEW_ROWS, data.rows.length)} satır önizleme`}{" "}(Excel&apos;deki sırayla)
           </p>
           {previewRows.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-10 text-slate-400">
@@ -168,9 +244,13 @@ export default function ExcelImportModal({
             </div>
           )}
           {data.rows.length > PREVIEW_ROWS && (
-            <p className="text-xs text-slate-400 text-center mt-2">
-              … ve {(data.rows.length - PREVIEW_ROWS).toLocaleString("tr-TR")} satır daha
-            </p>
+            <button
+              type="button"
+              onClick={() => setShowAll(true)}
+              className="block mx-auto text-xs text-amber-700 hover:underline mt-2"
+            >
+              … ve {(data.rows.length - PREVIEW_ROWS).toLocaleString("tr-TR")} satır daha (tümünü göster)
+            </button>
           )}
         </div>
 
@@ -189,7 +269,7 @@ export default function ExcelImportModal({
             </button>
             <button
               onClick={handleConfirm}
-              disabled={importing || data.rows.length === 0}
+              disabled={importing || totalRows === 0}
               className="px-5 py-2 rounded-xl text-sm font-bold bg-amber-400 text-slate-900 hover:bg-amber-500 disabled:opacity-50 transition-all flex items-center gap-2 shadow-sm"
             >
               {importing ? (
@@ -200,7 +280,8 @@ export default function ExcelImportModal({
               ) : (
                 <>
                   <CheckCircle size={15} />
-                  {data.rows.length.toLocaleString("tr-TR")} Satırı İçe Aktar
+                  {chosen.length > 1 ? `${chosen.length} Sayfa · ` : ""}
+                  {totalRows.toLocaleString("tr-TR")} Satırı İçe Aktar
                 </>
               )}
             </button>

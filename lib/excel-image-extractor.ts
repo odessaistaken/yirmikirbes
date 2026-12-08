@@ -1,25 +1,39 @@
 /**
  * Excel Gömülü Resim (Embedded Image) Çıkarma Servisi
  *
- * Bu modül, .xlsx (OpenXML) dosyalarının içindeki ZIP arşivini JSZip ile açarak
- * xl/drawings/ ve xl/media/ klasörlerindeki gömülü resimleri okur ve
- * bunları Excel satırlarıyla (row anchor) birebir eşleştirerek Base64 Data URI'ye çevirir.
+ * .xlsx (OpenXML) dosyasını JSZip ile açar ve şu resim türlerini, bulundukları
+ * hücrenin MUTLAK satır/sütun koordinatıyla (A1 = 0,0) döndürür:
+ *  1. Hücre üzerine yerleştirilmiş (floating) resimler — xl/drawings/drawingN.xml
+ *  2. Excel 365 "Hücreye Yerleştir" resimleri — xl/richData/*
+ *  3. WPS Office DISPIMG hücre resimleri — xl/cellimages.xml
+ *
+ * Yalnızca istenen sayfanın resimleri döner; başka sayfaların resimleri asla
+ * karışmaz.
  */
 
 import JSZip from "jszip";
 
-export interface ExtractedExcelImages {
-  /** 0-indexed Excel satır numarası -> Base64 Data URI */
-  imagesByRow: Record<number, string>;
-  /** 0-indexed Excel "satır_sütun" koordinatı -> Base64 Data URI */
-  imagesByCell: Record<string, string>;
-  /** Dosyadaki tüm çıkarılan resimlerin listesi (fallback için) */
-  allMedia: string[];
+export interface ImageAnchor {
+  /** 0 tabanlı mutlak satır */
+  row: number;
+  /** 0 tabanlı mutlak sütun */
+  col: number;
+  /** data:image/...;base64,... */
+  src: string;
+  /** Resim hücrenin içine mi yerleştirilmiş (değeri #VALUE! / DISPIMG olan hücre) */
+  inCell: boolean;
 }
 
-/**
- * Dosya uzantısına göre MIME türünü belirler.
- */
+export interface ExtractedExcelImages {
+  anchors: ImageAnchor[];
+  /** Hücre içi resimlerin A1 adresleri — bu hücrelerin metin değeri yok sayılmalı */
+  inCellRefs: Set<string>;
+  /** Geriye dönük uyumluluk: satır → son resim */
+  imagesByRow: Record<number, string>;
+  /** Geriye dönük uyumluluk: "satır_sütun" → resim */
+  imagesByCell: Record<string, string>;
+}
+
 function getMimeType(filename: string): string {
   const ext = filename.split(".").pop()?.toLowerCase() || "jpeg";
   switch (ext) {
@@ -51,7 +65,6 @@ export async function resizeImageBase64(
   maxHeight = 320,
   quality = 0.82
 ): Promise<string> {
-  // Sadece browser ortamında çalıştır
   if (typeof window === "undefined" || !base64Str.startsWith("data:image")) {
     return base64Str;
   }
@@ -63,7 +76,6 @@ export async function resizeImageBase64(
       let width = img.width;
       let height = img.height;
 
-      // Boyut zaten küçükse sıkıştırmaya gerek yok
       if (width <= maxWidth && height <= maxHeight && base64Str.length < 40000) {
         resolve(base64Str);
         return;
@@ -74,11 +86,9 @@ export async function resizeImageBase64(
           height = Math.round((height * maxWidth) / width);
           width = maxWidth;
         }
-      } else {
-        if (height > maxHeight) {
-          width = Math.round((width * maxHeight) / height);
-          height = maxHeight;
-        }
+      } else if (height > maxHeight) {
+        width = Math.round((width * maxHeight) / height);
+        height = maxHeight;
       }
 
       const canvas = document.createElement("canvas");
@@ -89,202 +99,286 @@ export async function resizeImageBase64(
         resolve(base64Str);
         return;
       }
-
+      // Şeffaf PNG'ler JPEG'de siyah olmasın
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0, width, height);
-      const compressed = canvas.toDataURL("image/jpeg", quality);
-      resolve(compressed);
+      resolve(canvas.toDataURL("image/jpeg", quality));
     };
     img.onerror = () => resolve(base64Str);
     img.src = base64Str;
   });
 }
 
+// ── XML yardımcıları ──────────────────────────────────────────────────────────
+
+function xmlUnescape(s: string): string {
+  return s
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&amp;/g, "&");
+}
+
+function attr(tag: string, name: string): string | null {
+  const m = tag.match(new RegExp(`\\s${name}\\s*=\\s*("([^"]*)"|'([^']*)')`));
+  return m ? xmlUnescape(m[2] ?? m[3] ?? "") : null;
+}
+
+/** "../media/image1.png" gibi göreli bir hedefi, kaynak dosyanın klasörüne göre çözer. */
+function resolvePath(baseFile: string, target: string): string {
+  if (target.startsWith("/")) return target.slice(1);
+  const parts = baseFile.split("/").slice(0, -1);
+  for (const seg of target.split("/")) {
+    if (seg === "..") parts.pop();
+    else if (seg !== ".") parts.push(seg);
+  }
+  return parts.join("/");
+}
+
+function relsPathFor(file: string): string {
+  const parts = file.split("/");
+  const name = parts.pop();
+  return [...parts, "_rels", `${name}.rels`].join("/");
+}
+
+async function readRels(zip: JSZip, file: string): Promise<{ id: string; target: string; type: string }[]> {
+  const text = await zip.file(relsPathFor(file))?.async("string");
+  if (!text) return [];
+  const out: { id: string; target: string; type: string }[] = [];
+  for (const tag of text.match(/<Relationship\b[^>]*>/g) || []) {
+    const id = attr(tag, "Id");
+    const target = attr(tag, "Target");
+    if (!id || !target || attr(tag, "TargetMode") === "External") continue;
+    out.push({ id, target: resolvePath(file, target), type: attr(tag, "Type") || "" });
+  }
+  return out;
+}
+
+function decodeCellRef(ref: string): { r: number; c: number } | null {
+  const m = /^\$?([A-Z]+)\$?(\d+)$/i.exec(ref);
+  if (!m) return null;
+  let c = 0;
+  for (const ch of m[1].toUpperCase()) c = c * 26 + (ch.charCodeAt(0) - 64);
+  return { r: parseInt(m[2], 10) - 1, c: c - 1 };
+}
+
+/** Çalışma sayfasının ZIP içindeki yolunu bulur (ad → xl/worksheets/sheetN.xml). */
+async function findSheetPath(zip: JSZip, sheetName: string | undefined): Promise<string | null> {
+  const wbXml = await zip.file("xl/workbook.xml")?.async("string");
+  if (!wbXml) return null;
+  const sheets = (wbXml.match(/<(?:\w+:)?sheet\b[^>]*>/g) || []).map((tag) => ({
+    name: attr(tag, "name") ?? "",
+    rid: attr(tag, "r:id") ?? (tag.match(/\s\w+:id\s*=\s*"([^"]+)"/)?.[1] || ""),
+  }));
+  const target = sheetName === undefined ? sheets[0] : sheets.find((s) => s.name === sheetName);
+  if (!target) return null;
+  const rels = await readRels(zip, "xl/workbook.xml");
+  return rels.find((r) => r.id === target.rid)?.target ?? null;
+}
+
 /**
- * Bir .xlsx dosyasından (ArrayBuffer) tüm gömülü resimleri ve satır/hücre eşleşmelerini çıkarır.
+ * Bir .xlsx dosyasından, belirtilen sayfaya ait tüm resimleri çıkarır.
  * @param fileBuffer Excel dosyasının ArrayBuffer'ı
- * @param targetSheetName İsteğe bağlı hedef sayfa adı (varsa sadece o sayfanın çizimleri eşlenir)
+ * @param targetSheetName Sayfa adı (verilmezse ilk sayfa)
  */
 export async function extractExcelEmbeddedImages(
-  fileBuffer: ArrayBuffer,
+  fileBuffer: ArrayBuffer | Uint8Array,
   targetSheetName?: string
 ): Promise<ExtractedExcelImages> {
-  const imagesByRow: Record<number, string> = {};
-  const imagesByCell: Record<string, string> = {};
-  const allMedia: string[] = [];
+  const anchors: ImageAnchor[] = [];
+  const inCellRefs = new Set<string>();
+  const mediaCache = new Map<string, string>();
 
-  try {
-    const zip = await JSZip.loadAsync(fileBuffer);
-    const files = Object.keys(zip.files);
+  const zip = await JSZip.loadAsync(fileBuffer);
 
-    // 1. Media klasöründeki tüm resim dosyalarını Base64'e dönüştür
-    const mediaFiles = files.filter((f) => f.startsWith("xl/media/"));
-    const mediaCache: Record<string, string> = {};
+  const media = async (path: string): Promise<string | null> => {
+    if (mediaCache.has(path)) return mediaCache.get(path)!;
+    const f = zip.file(path);
+    if (!f) return null;
+    const b64 = await f.async("base64");
+    const uri = `data:${getMimeType(path)};base64,${b64}`;
+    mediaCache.set(path, uri);
+    return uri;
+  };
 
-    for (const mf of mediaFiles) {
-      const fileObj = zip.file(mf);
-      if (!fileObj) continue;
-      const mime = getMimeType(mf);
-      const base64Data = await fileObj.async("base64");
-      const fullDataUri = `data:${mime};base64,${base64Data}`;
-      mediaCache[mf] = fullDataUri;
-      allMedia.push(fullDataUri);
+  const sheetPath = await findSheetPath(zip, targetSheetName);
+  if (!sheetPath) return finalize(anchors, inCellRefs);
+  const sheetXml = (await zip.file(sheetPath)?.async("string")) || "";
+  const sheetRels = await readRels(zip, sheetPath);
+
+  // 1) Floating resimler (yalnızca bu sayfanın çizim dosyası)
+  for (const rel of sheetRels.filter((r) => /\/drawing$/.test(r.type) || /drawings\/drawing\d+\.xml$/i.test(r.target))) {
+    const drawText = await zip.file(rel.target)?.async("string");
+    if (!drawText) continue;
+    const drawRels = await readRels(zip, rel.target);
+    const relMap = new Map(drawRels.map((r) => [r.id, r.target]));
+
+    const anchorRegex =
+      /<(?:xdr:)?(twoCellAnchor|oneCellAnchor)\b[^>]*>([\s\S]*?)<\/(?:xdr:)?\1>/g;
+    let am: RegExpExecArray | null;
+    while ((am = anchorRegex.exec(drawText)) !== null) {
+      const content = am[2];
+      const from = content.match(
+        /<(?:xdr:)?from>\s*<(?:xdr:)?col>(\d+)<\/(?:xdr:)?col>[\s\S]*?<(?:xdr:)?row>(\d+)<\/(?:xdr:)?row>/
+      );
+      // Bir anchor içinde (grup) birden fazla resim olabilir; ilkini al
+      const blip = content.match(/<a:blip\b[^>]*\sr:embed\s*=\s*"([^"]+)"/);
+      if (!from || !blip) continue;
+      const path = relMap.get(blip[1]);
+      const src = path ? await media(path) : null;
+      if (!src) continue;
+      anchors.push({ row: parseInt(from[2], 10), col: parseInt(from[1], 10), src, inCell: false });
     }
-
-    // 2. xl/drawings/_rels/drawing*.xml.rels dosyalarını bul ve ilişki haritası çıkar
-    const drawingRelsFiles = files.filter((f) =>
-      /xl\/drawings\/_rels\/drawing\d+\.xml\.rels$/i.test(f)
-    );
-
-    const relsByDrawing: Record<string, Record<string, string>> = {};
-
-    for (const rf of drawingRelsFiles) {
-      const drawingPath = rf.replace("_rels/", "").replace(/\.rels$/i, "");
-      const relsText = await zip.file(rf)?.async("string");
-      if (!relsText) continue;
-
-      const rels: Record<string, string> = {};
-      const relRegex =
-        /<Relationship[^>]+Id=["']([^"']+)["'][^>]+Target=["']([^"']+)["']/gi;
-      let rm: RegExpExecArray | null;
-      while ((rm = relRegex.exec(relsText)) !== null) {
-        let target = rm[2].replace(/^\.\.\//, "xl/");
-        if (!target.startsWith("xl/")) target = "xl/" + target;
-        rels[rm[1]] = target;
-      }
-      relsByDrawing[drawingPath] = rels;
-    }
-
-    // 3. Eğer targetSheetName belirtilmişse bu sayfanın çizim dosyasını tespit et
-    let targetDrawingPath: string | null = null;
-    if (targetSheetName) {
-      const wbXml = await zip.file("xl/workbook.xml")?.async("string");
-      const wbRelsXml = await zip.file("xl/_rels/workbook.xml.rels")?.async("string");
-
-      if (wbXml && wbRelsXml) {
-        // Sheet name regex to find r:id
-        const sheetRegex = new RegExp(
-          `<sheet[^>]+name=["']${targetSheetName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["'][^>]+r:id=["']([^"']+)["']`,
-          "i"
-        );
-        const sheetMatch = wbXml.match(sheetRegex);
-        if (sheetMatch) {
-          const rId = sheetMatch[1];
-          const relRegex = new RegExp(
-            `<Relationship[^>]+Id=["']${rId}["'][^>]+Target=["']([^"']+)["']`,
-            "i"
-          );
-          const relMatch = wbRelsXml.match(relRegex);
-          if (relMatch) {
-            let sheetPath = relMatch[1];
-            if (!sheetPath.startsWith("xl/")) {
-              sheetPath = "xl/" + sheetPath.replace(/^\//, "");
-            }
-            const sheetRelsPath = sheetPath.replace(
-              /worksheets\/(sheet\d+\.xml)$/i,
-              "worksheets/_rels/$1.rels"
-            );
-            const sheetRelsText = await zip.file(sheetRelsPath)?.async("string");
-            if (sheetRelsText) {
-              const drawMatch = sheetRelsText.match(
-                /Target=["'](\.\.\/drawings\/drawing\d+\.xml)["']/i
-              );
-              if (drawMatch) {
-                targetDrawingPath = "xl/drawings/" + drawMatch[1].split("/").pop();
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // 4. Drawing XML dosyalarından anchor'ları parse et
-    for (const [drawingPath, rels] of Object.entries(relsByDrawing)) {
-      // Eğer hedef sayfa çizimi biliniyorsa diğer sayfaların çizimlerini bu sayfaya karıştırma
-      if (targetDrawingPath && drawingPath !== targetDrawingPath) {
-        continue;
-      }
-
-      const drawFile = zip.file(drawingPath);
-      if (!drawFile) continue;
-      const drawText = await drawFile.async("string");
-
-      const anchorRegex =
-        /<xdr:(?:twoCellAnchor|oneCellAnchor)[^>]*>([\s\S]*?)<\/xdr:(?:twoCellAnchor|oneCellAnchor)>/gi;
-      let am: RegExpExecArray | null;
-
-      while ((am = anchorRegex.exec(drawText)) !== null) {
-        const anchorContent = am[1];
-        const rowMatch = anchorContent.match(
-          /<xdr:from>[\s\S]*?<xdr:row>(\d+)<\/xdr:row>/i
-        );
-        const colMatch = anchorContent.match(
-          /<xdr:from>[\s\S]*?<xdr:col>(\d+)<\/xdr:col>/i
-        );
-        const blipMatch = anchorContent.match(
-          /<a:blip[^>]+r:embed=["']([^"']+)["']/i
-        );
-
-        if (rowMatch && blipMatch) {
-          const excelRow = parseInt(rowMatch[1], 10);
-          const rId = blipMatch[1];
-          const mediaPath = rels[rId];
-          const imageUri = mediaPath ? mediaCache[mediaPath] : null;
-
-          if (imageUri) {
-            imagesByRow[excelRow] = imageUri;
-            if (colMatch) {
-              const excelCol = parseInt(colMatch[1], 10);
-              imagesByCell[`${excelRow}_${excelCol}`] = imageUri;
-            }
-          }
-        }
-      }
-    }
-
-    // 5. Excel 365 "Hücre İçine Yerleştir" (cellimages.xml) kontrolü
-    const cellImagesRels = files.find((f) =>
-      /xl\/_rels\/cellimages\.xml\.rels$/i.test(f)
-    );
-    const cellImagesXml = files.find((f) => /xl\/cellimages\.xml$/i.test(f));
-
-    if (cellImagesRels && cellImagesXml) {
-      const ciRelsText = await zip.file(cellImagesRels)?.async("string");
-      const ciXmlText = await zip.file(cellImagesXml)?.async("string");
-
-      if (ciRelsText && ciXmlText) {
-        const ciRels: Record<string, string> = {};
-        const relRegex =
-          /<Relationship[^>]+Id=["']([^"']+)["'][^>]+Target=["']([^"']+)["']/gi;
-        let rm: RegExpExecArray | null;
-        while ((rm = relRegex.exec(ciRelsText)) !== null) {
-          let target = rm[2].replace(/^\.\.\//, "xl/");
-          if (!target.startsWith("xl/")) target = "xl/" + target;
-          ciRels[rm[1]] = target;
-        }
-
-        const picRegex =
-          /<etc:cellImage[^>]*>[\s\S]*?<a:blip[^>]+r:embed=["']([^"']+)["'][\s\S]*?<\/etc:cellImage>/gi;
-        let pm: RegExpExecArray | null;
-        let idx = 0;
-        while ((pm = picRegex.exec(ciXmlText)) !== null) {
-          const rId = pm[1];
-          const mediaPath = ciRels[rId];
-          if (mediaPath && mediaCache[mediaPath]) {
-            if (!imagesByRow[idx]) {
-              imagesByRow[idx] = mediaCache[mediaPath];
-            }
-          }
-          idx++;
-        }
-      }
-    }
-  } catch (err) {
-    console.warn("Excel gömülü resim çıkarma sırasında uyarı/hata:", err);
   }
 
-  return {
-    imagesByRow,
-    imagesByCell,
-    allMedia,
+  // 2) Excel 365 "Hücreye Yerleştir" (richData): <c r="B3" vm="1">
+  const vmCells: { ref: string; vm: number }[] = [];
+  for (const tag of sheetXml.match(/<c\b[^>]*\svm\s*=\s*"\d+"[^>]*>/g) || []) {
+    const ref = attr(tag, "r");
+    const vm = Number(attr(tag, "vm"));
+    if (ref && vm > 0) vmCells.push({ ref, vm });
+  }
+  if (vmCells.length > 0) {
+    const richImages = await loadRichDataImages(zip, media);
+    for (const { ref, vm } of vmCells) {
+      const src = richImages.get(vm);
+      const pos = decodeCellRef(ref);
+      if (src && pos) {
+        anchors.push({ row: pos.r, col: pos.c, src, inCell: true });
+        inCellRefs.add(ref.replace(/\$/g, "").toUpperCase());
+      }
+    }
+  }
+
+  // 3) WPS DISPIMG("ID_xxx",1) hücre resimleri
+  if (/DISPIMG/i.test(sheetXml)) {
+    const byName = await loadWpsCellImages(zip, media);
+    const cellRegex = /<c\b([^>]*)>([\s\S]*?)<\/c>/g;
+    let cm: RegExpExecArray | null;
+    while ((cm = cellRegex.exec(sheetXml)) !== null) {
+      const id = xmlUnescape(cm[2]).match(/DISPIMG\(\s*"([^"]+)"/i)?.[1];
+      if (!id) continue;
+      const ref = attr(`<c ${cm[1]}>`, "r");
+      const pos = ref ? decodeCellRef(ref) : null;
+      const src = byName.get(id);
+      if (src && pos && ref) {
+        anchors.push({ row: pos.r, col: pos.c, src, inCell: true });
+        inCellRefs.add(ref.replace(/\$/g, "").toUpperCase());
+      }
+    }
+  }
+
+  return finalize(anchors, inCellRefs);
+}
+
+function finalize(anchors: ImageAnchor[], inCellRefs: Set<string>): ExtractedExcelImages {
+  const imagesByRow: Record<number, string> = {};
+  const imagesByCell: Record<string, string> = {};
+  for (const a of anchors) {
+    imagesByRow[a.row] = a.src;
+    imagesByCell[`${a.row}_${a.col}`] = a.src;
+  }
+  return { anchors, inCellRefs, imagesByRow, imagesByCell };
+}
+
+/** richData: vm (1 tabanlı) → resim */
+async function loadRichDataImages(
+  zip: JSZip,
+  media: (p: string) => Promise<string | null>
+): Promise<Map<number, string>> {
+  const result = new Map<number, string>();
+  const rvPath = Object.keys(zip.files).find((f) => /^xl\/richData\/rdrichvalue\.xml$/i.test(f));
+  const relPath = Object.keys(zip.files).find((f) => /^xl\/richData\/richValueRel\.xml$/i.test(f));
+  if (!rvPath || !relPath) return result;
+
+  const rvXml = (await zip.file(rvPath)?.async("string")) || "";
+  const relXml = (await zip.file(relPath)?.async("string")) || "";
+  const structPath = Object.keys(zip.files).find((f) => /^xl\/richData\/rdrichvaluestructure\.xml$/i.test(f));
+  const structXml = structPath ? (await zip.file(structPath)?.async("string")) || "" : "";
+
+  // Yapı tanımları: her yapı için _rvRel:LocalImageIdentifier anahtarının sırası
+  const structs: number[] = [];
+  for (const s of structXml.match(/<s\b[^>]*>[\s\S]*?<\/s>/g) || []) {
+    const keys = (s.match(/<k\b[^>]*>/g) || []).map((k) => attr(k, "n"));
+    structs.push(Math.max(0, keys.indexOf("_rvRel:LocalImageIdentifier")));
+  }
+
+  const relIds = (relXml.match(/<rel\b[^>]*>/g) || []).map((t) => attr(t, "r:id") || "");
+  const rels = await readRels(zip, relPath);
+  const relTarget = new Map(rels.map((r) => [r.id, r.target]));
+
+  // metadata.xml: vm → rich value index. Çoğu dosyada vm = index + 1.
+  const metaXml = (await zip.file("xl/metadata.xml")?.async("string")) || "";
+  const futureRv = (metaXml.match(/<xlrd:rvb\b[^>]*>/g) || []).map((t) => Number(attr(t, "i")));
+  const valueBlocks = metaXml.match(/<valueMetadata\b[\s\S]*?<\/valueMetadata>/)?.[0] || "";
+  const vmToRv: number[] = [];
+  for (const bk of valueBlocks.match(/<bk>[\s\S]*?<\/bk>/g) || []) {
+    const rc = bk.match(/<rc\b[^>]*>/)?.[0];
+    const v = rc ? Number(attr(rc, "v")) : NaN;
+    vmToRv.push(!isNaN(v) && futureRv[v] !== undefined ? futureRv[v] : vmToRv.length);
+  }
+
+  const rvs = rvXml.match(/<rv\b[^>]*>[\s\S]*?<\/rv>/g) || [];
+  const rvToImage = async (rvIndex: number): Promise<string | null> => {
+    const rv = rvs[rvIndex];
+    if (!rv) return null;
+    const s = Number(attr(rv.match(/<rv\b[^>]*>/)![0], "s") ?? 0);
+    const values = (rv.match(/<v\b[^>]*>([\s\S]*?)<\/v>/g) || []).map((v) => v.replace(/<[^>]+>/g, ""));
+    const relIndex = Number(values[structs[s] ?? 0]);
+    const target = relTarget.get(relIds[relIndex]);
+    return target ? media(target) : null;
   };
+
+  const maxVm = Math.max(vmToRv.length, rvs.length);
+  for (let vm = 1; vm <= maxVm; vm++) {
+    const rvIndex = vmToRv[vm - 1] ?? vm - 1;
+    const src = await rvToImage(rvIndex);
+    if (src) result.set(vm, src);
+  }
+  return result;
+}
+
+/** WPS: cellimages.xml içindeki ad (ID_...) → resim */
+async function loadWpsCellImages(
+  zip: JSZip,
+  media: (p: string) => Promise<string | null>
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  const path = Object.keys(zip.files).find((f) => /^xl\/cellimages\.xml$/i.test(f));
+  if (!path) return result;
+  const xml = (await zip.file(path)?.async("string")) || "";
+  const rels = await readRels(zip, path);
+  const relMap = new Map(rels.map((r) => [r.id, r.target]));
+  for (const block of xml.match(/<(?:\w+:)?cellImage\b[\s\S]*?<\/(?:\w+:)?cellImage>/g) || []) {
+    const cNvPr = block.match(/<(?:\w+:)?cNvPr\b[^>]*>/)?.[0];
+    const name = cNvPr ? attr(cNvPr, "name") : null;
+    const embed = block.match(/<a:blip\b[^>]*\sr:embed\s*=\s*"([^"]+)"/)?.[1];
+    const target = embed ? relMap.get(embed) : undefined;
+    if (!name || !target) continue;
+    const src = await media(target);
+    if (src) result.set(name, src);
+  }
+  return result;
+}
+
+/**
+ * Bir ürün satırı için resmi seçer: aynı satırda ve satırın tablo bandı
+ * içindeki (sol kenardaki resim sütunu dahil) son resim. Yan yana tablolarda
+ * soldaki ürünün resmi sağdakine (ve tersi) asla geçmez.
+ */
+export function pickRowImage(
+  anchors: ImageAnchor[],
+  row: number,
+  colStart: number,
+  colEnd: number
+): string | null {
+  let found: string | null = null;
+  for (const a of anchors) {
+    if (a.row === row && a.col >= colStart && a.col <= colEnd) found = a.src;
+  }
+  return found;
 }
