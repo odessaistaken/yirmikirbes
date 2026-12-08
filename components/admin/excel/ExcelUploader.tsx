@@ -4,6 +4,7 @@ import { useRef, useState, useCallback } from "react";
 import * as XLSX from "xlsx";
 import { UploadCloud, FileSpreadsheet, X, ChevronDown, ImageIcon, CheckCircle2 } from "lucide-react";
 import { extractExcelEmbeddedImages, resizeImageBase64 } from "@/lib/excel-image-extractor";
+import { buildSheetTable, insertImageColumn } from "@/lib/excel-parse";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -34,55 +35,6 @@ export default function ExcelUploader({ onParsed, disabled }: ExcelUploaderProps
   const [parsing, setParsing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [extractedImageCount, setExtractedImageCount] = useState<number>(0);
-
-  // ── Header scoring helper ────────────────────────────────────────────────────
-  const HEADER_KEYWORDS = [
-    "ürün", "urun", "adı", "adi", "fiyat", "fiyati", "kdv", "miktar",
-    "koli", "kutu", "dilim", "gramaj", "kod", "barkod", "stok",
-    "kategori", "açıklama", "aciklama", "detay", "no", "tutar", "birim",
-    "name", "price", "sku", "category", "code", "desc", "şurup", "surup", "sos", "püre", "pure", "hazırlanışı"
-  ];
-
-  const scoreHeaderRow = (row: unknown[]): number => {
-    const filled = row.filter((c) => c !== null && c !== undefined && String(c).trim() !== "");
-    if (filled.length === 0) return -100;
-
-    const firstStr = String(filled[0]).trim().toLowerCase();
-    if (
-      firstStr.startsWith("***") ||
-      firstStr.startsWith("not:") ||
-      firstStr.startsWith("uyarı:") ||
-      firstStr.startsWith("açıklama:")
-    ) {
-      return -100;
-    }
-
-    let score = 0;
-    let numericCount = 0;
-
-    for (const c of filled) {
-      const valStr = String(c).trim().toLowerCase();
-      const isNum = !isNaN(Number(valStr)) && valStr !== "";
-      if (isNum) {
-        numericCount++;
-        continue;
-      }
-
-      let matched = false;
-      for (const kw of HEADER_KEYWORDS) {
-        if (valStr.includes(kw)) {
-          score += 10;
-          matched = true;
-          break;
-        }
-      }
-      if (!matched) score += 1;
-    }
-
-    // Heavy penalty for rows containing numeric prices or quantities
-    score -= numericCount * 8;
-    return score;
-  };
 
   // ── Parse workbook for a specific sheet with image mapping ──────────────────
   const parseSheet = useCallback(
@@ -122,113 +74,16 @@ export default function ExcelUploader({ onParsed, disabled }: ExcelUploaderProps
         return;
       }
 
-      // 3. Akıllı Başlık (Header) Tespiti
-      let bestHeaderIdx = 0;
-      let bestScore = -999;
-      for (let i = 0; i < Math.min(15, rawRows.length); i++) {
-        const s = scoreHeaderRow(rawRows[i] || []);
-        if (s > bestScore) {
-          bestScore = s;
-          bestHeaderIdx = i;
-        }
-      }
+      // 3–6. Başlık tespiti, sütun temizliği ve satırlar (lib/excel-parse.ts)
+      const { columns, rows } = buildSheetTable(rawRows);
 
-      const hasExplicitHeader = bestScore > 0;
-      const rawHeaderRow = (hasExplicitHeader ? (rawRows[bestHeaderIdx] || []) : []) as unknown[];
-
-      // Başlıktan sonra verinin başladığı satır indeksi
-      let dataStartIdx = hasExplicitHeader ? bestHeaderIdx + 1 : 0;
-      if (!hasExplicitHeader) {
-        // Eğer 0. satır sadece 1-2 hücreli bir başlık afişiyse (örn: MONTE CRİSTO ŞURUPLAR)
-        const row0Filled = (rawRows[0] || []).filter((c) => String(c ?? "").trim() !== "").length;
-        if (row0Filled > 0 && row0Filled <= 2 && rawRows.length > 1) {
-          dataStartIdx = 1;
-        }
-      }
-
-      // 4. Veri içeren aktif sütunları tespit et (tamamen boş hayalet sütunları eler)
-      const maxCols = Math.max(
-        rawHeaderRow.length,
-        ...rawRows.slice(dataStartIdx).map((r) => (r || []).length)
-      );
-
-      const activeColIndices: number[] = [];
-      for (let c = 0; c < maxCols; c++) {
-        const headerVal = String(rawHeaderRow[c] ?? "").trim();
-        const hasData = rawRows.slice(dataStartIdx).some((r) => {
-          const v = (r || [])[c];
-          return v !== null && v !== undefined && String(v).trim() !== "";
-        });
-        if (hasData || headerVal) {
-          activeColIndices.push(c);
-        }
-      }
-
-      // 5. Temiz ve benzersiz sütun adları üret
-      const columns: string[] = [];
-      const seenHeaders = new Set<string>();
-
-      activeColIndices.forEach((colIdx, position) => {
-        let name = String(rawHeaderRow[colIdx] ?? "").trim();
-        if (!name) {
-          // İlk sütun ardışık sıra numarası mı?
-          const isSequentialNumbers = rawRows.slice(dataStartIdx, dataStartIdx + 5).every((r) => {
-            const v = Number((r || [])[colIdx]);
-            return !isNaN(v) && v > 0;
-          });
-          if (position === 0 && isSequentialNumbers) {
-            name = "No";
-          } else {
-            name = `Sütun_${position + 1}`;
-          }
-        }
-
-        let uniqueName = name;
-        let counter = 2;
-        while (seenHeaders.has(uniqueName.toLowerCase())) {
-          uniqueName = `${name}_${counter}`;
-          counter++;
-        }
-        seenHeaders.add(uniqueName.toLowerCase());
-        columns.push(uniqueName);
-      });
-
-      // 6. Veri satırlarını oluştur ve gömülü resimleri tam 1-e-1 eşleştir
+      // Gömülü resimleri tam 1-e-1 satır eşleştir (kayma olmadan)
       const parsedRows: Record<string, unknown>[] = [];
       let totalFoundImages = 0;
 
-      for (let i = dataStartIdx; i < rawRows.length; i++) {
-        const r = (rawRows[i] || []) as unknown[];
-
-        // Aktif sütunlarda veri var mı kontrol et
-        const filledCells = activeColIndices.filter(
-          (c) => String(r[c] ?? "").trim() !== ""
-        );
-        if (filledCells.length === 0) continue;
-
-        // Dipnot satırlarını filtrele (örn: tek hücreli ***BUZDOLABINDA...)
-        if (filledCells.length === 1) {
-          const singleVal = String(r[filledCells[0]] ?? "").trim().toLowerCase();
-          if (
-            singleVal.startsWith("***") ||
-            singleVal.startsWith("not:") ||
-            singleVal.startsWith("uyarı:") ||
-            singleVal.startsWith("açıklama:")
-          ) {
-            continue;
-          }
-        }
-
-        const rowObj: Record<string, unknown> = {};
-        activeColIndices.forEach((c, idx) => {
-          const colName = columns[idx];
-          let val = r[c] !== undefined ? r[c] : "";
-          if (typeof val === "string") val = val.trim();
-          rowObj[colName] = val;
-        });
-
-        // Bu satıra ait gömülü resmi bul (1-e-1 kesin satır eşleşmesi, kayma olmadan)
-        const foundImg = imagesByRow[i] || "";
+      for (const { sourceIndex, data } of rows) {
+        const rowObj = data;
+        const foundImg = imagesByRow[sourceIndex] || "";
 
         if (foundImg) {
           const compressed = await resizeImageBase64(foundImg, 320, 320, 0.82);
@@ -240,15 +95,7 @@ export default function ExcelUploader({ onParsed, disabled }: ExcelUploaderProps
       }
 
       // "Görsel" sütununu sütun listesine mantıklı bir konuma ekle
-      let finalColumns = [...columns];
-      if (totalFoundImages > 0 && !finalColumns.includes("Görsel")) {
-        const noIdx = finalColumns.findIndex((c) => /^no$/i.test(c.trim()));
-        if (noIdx !== -1) {
-          finalColumns.splice(noIdx + 1, 0, "Görsel");
-        } else {
-          finalColumns = ["Görsel", ...finalColumns];
-        }
-      }
+      const finalColumns = insertImageColumn(columns, totalFoundImages > 0);
 
       setExtractedImageCount(totalFoundImages);
 

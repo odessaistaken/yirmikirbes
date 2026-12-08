@@ -7,24 +7,14 @@ import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
+import { registerSchema, type RegisterFormData } from "@/lib/validation/forms";
 import { UserPlus, Eye, EyeOff, AlertCircle } from "lucide-react";
 import toast from "react-hot-toast";
 import { useAuth } from "@/lib/auth-context";
 import Logo from "@/components/Logo";
 
-const schema = z.object({
-  name: z.string().min(2, "Ad en az 2 karakter olmalıdır"),
-  company: z.string().min(2, "Firma adı gereklidir"),
-  phone: z.string().min(10, "Geçerli bir telefon girin"),
-  email: z.string().email("Geçerli bir e-posta girin"),
-  password: z.string().min(6, "Şifre en az 6 karakter olmalıdır"),
-  confirmPassword: z.string(),
-}).refine((d) => d.password === d.confirmPassword, {
-  message: "Şifreler eşleşmiyor",
-  path: ["confirmPassword"],
-});
-type FormData = z.infer<typeof schema>;
+const schema = registerSchema;
+type FormData = RegisterFormData;
 
 export default function RegisterPage() {
   const [showPassword, setShowPassword] = useState(false);

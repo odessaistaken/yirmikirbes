@@ -5,7 +5,7 @@ import Link from "next/link";
 import { motion, useInView, type Variants } from "framer-motion";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
+import { contactSchema, type ContactFormData } from "@/lib/validation/forms";
 import {
   Phone,
   Mail,
@@ -26,15 +26,8 @@ import {
 /* ════════════════════════════════════════════════════════════
    SCHEMA
 ════════════════════════════════════════════════════════════ */
-const schema = z.object({
-  name: z.string().min(2, "En az 2 karakter giriniz"),
-  company: z.string().min(2, "Firma adı zorunludur"),
-  email: z.string().email("Geçerli bir e-posta adresi giriniz"),
-  phone: z.string().min(10, "Geçerli bir telefon numarası giriniz"),
-  subject: z.string().min(1, "Talep konusu seçiniz"),
-  message: z.string().min(20, "En az 20 karakter giriniz"),
-});
-type FormData = z.infer<typeof schema>;
+const schema = contactSchema;
+type FormData = ContactFormData;
 
 /* ════════════════════════════════════════════════════════════
    STATIC DATA
