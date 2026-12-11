@@ -7,7 +7,7 @@ import Image from "next/image";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Plus, Pencil, Trash2, X, Check, Upload,
-  AlertTriangle, Search, Package, ImageIcon, Copy, Flame, SlidersHorizontal, Sparkles,
+  AlertTriangle, Search, Package, ImageIcon, Copy, Flame, SlidersHorizontal, Sparkles, Download,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import {
@@ -17,6 +17,7 @@ import {
 } from "@/lib/firestore-collections";
 import type { Product, Category } from "@/lib/types";
 import { sortCategories } from "@/lib/category-order";
+import { downloadImagesAsZip, type ImageZipItem } from "@/lib/image-zip-export";
 
 
 export default function AdminUrunler() {
@@ -28,6 +29,41 @@ export default function AdminUrunler() {
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [zipProgress, setZipProgress] = useState<string | null>(null);
+
+  const handleDownloadAllImages = async () => {
+    if (zipProgress) return;
+    const items: ImageZipItem[] = [];
+    for (const p of products) {
+      if (p.isActive === false) continue;
+      const folder = p.categoryName || p.categorySlug || "Diger";
+      if (p.imageUrl) items.push({ url: p.imageUrl, name: p.name, code: p.code, folder });
+      if (p.secondImageUrl) items.push({ url: p.secondImageUrl, name: `${p.name} - 2`, code: p.code, folder });
+    }
+    if (!items.length) {
+      toast.error("İndirilecek görsel bulunamadı.");
+      return;
+    }
+    setZipProgress(`0/${items.length}`);
+    try {
+      const date = new Date().toISOString().slice(0, 10);
+      const { added, failed } = await downloadImagesAsZip(
+        items,
+        `katalog-gorselleri-${date}.zip`,
+        (done, total) => setZipProgress(`${done}/${total}`)
+      );
+      if (failed.length) {
+        toast.error(`${added} görsel indirildi, ${failed.length} görsel alınamadı (liste ZIP içinde).`);
+      } else {
+        toast.success(`${added} görsel orijinal kalitesiyle indirildi.`);
+      }
+    } catch (err) {
+      console.error("ZIP oluşturulamadı:", err);
+      toast.error("Görseller indirilemedi.");
+    } finally {
+      setZipProgress(null);
+    }
+  };
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -376,6 +412,15 @@ export default function AdminUrunler() {
               className="input pl-9 w-full py-2.5 text-sm"
             />
           </div>
+          <button
+            onClick={handleDownloadAllImages}
+            disabled={!!zipProgress || products.length === 0}
+            className="btn-secondary justify-center py-2.5 disabled:opacity-60"
+            title="Katalogdaki tüm aktif ürün görsellerini orijinal kalitesiyle ZIP olarak indir"
+          >
+            <Download size={16} />
+            {zipProgress ? `Hazırlanıyor ${zipProgress}` : "Tüm Görselleri İndir"}
+          </button>
           <button onClick={openAdd} className="btn-primary shadow-gold justify-center py-2.5">
             <Plus size={16} />
             Yeni Ürün
