@@ -125,7 +125,8 @@ export default function ExcelDataViewGrid({
   onEditRow,
 }: ExcelDataViewGridProps) {
   const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState(25);
+  // 0 = Tümü (tüm ürünler tek sayfada)
+  const [pageSize, setPageSize] = useState(0);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
 
   // Dynamic text columns excluding raw image columns
@@ -160,11 +161,12 @@ export default function ExcelDataViewGrid({
   }, [rows, columns]);
 
   // Pagination
-  const totalPages = Math.ceil(processedRows.length / pageSize) || 1;
+  const effectivePageSize = pageSize > 0 ? pageSize : Math.max(1, rows.length);
+  const totalPages = Math.ceil(processedRows.length / effectivePageSize) || 1;
   const pageRows = useMemo(() => {
-    const start = page * pageSize;
-    return processedRows.slice(start, start + pageSize);
-  }, [processedRows, page, pageSize]);
+    const start = page * effectivePageSize;
+    return processedRows.slice(start, start + effectivePageSize);
+  }, [processedRows, page, effectivePageSize]);
 
   const copyImageUrl = (url: string, idx: number) => {
     if (!url) return;
@@ -378,7 +380,7 @@ export default function ExcelDataViewGrid({
           <span>
             Toplam <strong className="text-slate-800 font-semibold">{rows.length}</strong> karttan{" "}
             <strong className="text-slate-800 font-semibold">
-              {page * pageSize + 1} - {Math.min((page + 1) * pageSize, rows.length)}
+              {rows.length === 0 ? 0 : page * effectivePageSize + 1} - {Math.min((page + 1) * effectivePageSize, rows.length)}
             </strong>{" "}
             arası
           </span>
@@ -396,6 +398,8 @@ export default function ExcelDataViewGrid({
               <option value={15}>15</option>
               <option value={25}>25</option>
               <option value={50}>50</option>
+              <option value={100}>100</option>
+              <option value={0}>Tümü</option>
             </select>
           </div>
         </div>

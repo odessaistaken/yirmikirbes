@@ -35,7 +35,8 @@ export default function ExcelDataViewTable({
   onEditRow,
 }: ExcelDataViewTableProps) {
   const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState(25);
+  // 0 = Tümü (tüm ürünler tek sayfada)
+  const [pageSize, setPageSize] = useState(0);
   const [sortColumn, setSortColumn] = useState<string | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
@@ -130,11 +131,12 @@ export default function ExcelDataViewTable({
   }, [processedRows, sortColumn, sortAsc]);
 
   // Pagination
-  const totalPages = Math.ceil(sortedRows.length / pageSize) || 1;
+  const effectivePageSize = pageSize > 0 ? pageSize : Math.max(1, rows.length);
+  const totalPages = Math.ceil(sortedRows.length / effectivePageSize) || 1;
   const pageRows = useMemo(() => {
-    const start = page * pageSize;
-    return sortedRows.slice(start, start + pageSize);
-  }, [sortedRows, page, pageSize]);
+    const start = page * effectivePageSize;
+    return sortedRows.slice(start, start + effectivePageSize);
+  }, [sortedRows, page, effectivePageSize]);
 
   const handleSort = (colName: string) => {
     if (sortColumn === colName) {
@@ -495,7 +497,7 @@ export default function ExcelDataViewTable({
           <span>
             Toplam <strong className="text-slate-800 font-semibold">{rows.length}</strong> satırdan{" "}
             <strong className="text-slate-800 font-semibold">
-              {page * pageSize + 1} - {Math.min((page + 1) * pageSize, rows.length)}
+              {rows.length === 0 ? 0 : page * effectivePageSize + 1} - {Math.min((page + 1) * effectivePageSize, rows.length)}
             </strong>{" "}
             arası gösteriliyor
           </span>
@@ -514,6 +516,7 @@ export default function ExcelDataViewTable({
               <option value={25}>25</option>
               <option value={50}>50</option>
               <option value={100}>100</option>
+              <option value={0}>Tümü</option>
             </select>
           </div>
         </div>
