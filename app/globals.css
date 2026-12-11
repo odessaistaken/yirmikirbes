@@ -562,12 +562,18 @@ img { max-width: 100%; height: auto; }
 .img-zoom-container img,
 .sharp-render,
 .product-image-container img {
-  image-rendering: -webkit-optimize-contrast;
-  image-rendering: crisp-edges;
+  /* Fotoğraflar için tarayıcının yumuşak, yüksek kaliteli ölçeklemesi kullanılır.
+     "crisp-edges" / "-webkit-optimize-contrast" en yakın komşu ölçeklemesi
+     yaptığından küçültülen ürün fotoğrafları pikselli ve tırtıklı görünüyordu. */
+  image-rendering: auto;
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
-  transform: translateZ(0);
   -webkit-font-smoothing: subpixel-antialiased;
+}
+
+/* İçe aktarılan Excel görselleri: her zaman yüksek kaliteli ölçekleme */
+.excel-row-img {
+  image-rendering: auto !important;
 }
 
 /* ─── Hero Slider Image Pristine 4K Sharpness ──────────────────────────────── */
