@@ -215,10 +215,10 @@ function ImageLightbox({
             e.stopPropagation();
             setZoomed((z) => !z);
           }}
-          className={`excel-row-img rounded-lg shadow-2xl bg-white select-none ${
+          className={`excel-row-img rounded-lg select-none ${
             zoomed
               ? "max-w-none m-auto cursor-zoom-out"
-              : "max-w-full max-h-full object-contain cursor-zoom-in"
+              : "w-full h-full object-contain cursor-zoom-in"
           }`}
         />
       </div>
